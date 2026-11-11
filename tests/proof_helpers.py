@@ -76,6 +76,7 @@ def proof_jwt(
     header_extra: Optional[Dict[str, Any]] = None,
     include_jwk: bool = True,
     algorithm: str = "ES256",
+    iss: Optional[str] = None,
 ) -> Tuple[str, ec.EllipticCurvePrivateKey]:
     """Builds a signed proof JWT.
 
@@ -88,6 +89,7 @@ def proof_jwt(
         header_extra: Extra header entries.
         include_jwk: Put the public key in the ``jwk`` header.
         algorithm: Signing algorithm (must match the key's curve).
+        iss: ``iss`` claim (omitted when ``None``).
 
     Returns:
         (proof JWT, signing key).
@@ -99,6 +101,8 @@ def proof_jwt(
         claims["aud"] = aud
     if nonce is not None:
         claims["nonce"] = c_nonce() if nonce == "fresh" else nonce
+    if iss is not None:
+        claims["iss"] = iss
     headers: Dict[str, Any] = {"typ": typ, **(header_extra or {})}
     if include_jwk:
         headers["jwk"] = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))

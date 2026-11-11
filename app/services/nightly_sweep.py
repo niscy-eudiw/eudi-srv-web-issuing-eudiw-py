@@ -35,8 +35,12 @@ from app.core.config import CONFIGURATION
 from app.repositories.status_store import build_conninfo
 from app.services.auth_server import status_validation_context
 from app.services.revocation_status import set_token_status
+from app.utils.http import new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
 
 _BATCH_SIZE = 100  # status-list-validator caps 'checks' at 100 items per call
 _REVOKED_STATUS = 1  # per draft-ietf-oauth-status-list-10: 0=VALID, 1=INVALID/revoked
@@ -189,7 +193,7 @@ def _check_chunk(chunk: list[dict[str, Any]], context: Any, start: int) -> list[
     if not checks:
         return chunk_results
     try:
-        response = requests.post(
+        response = HTTP.post(
             CONFIGURATION["status_validator"]["url"],
             json={"checks": checks},
             headers={"Content-Type": "application/json"},

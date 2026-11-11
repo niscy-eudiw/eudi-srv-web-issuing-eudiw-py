@@ -280,7 +280,7 @@ class TestCredentialEndpoint:
         self, mock_generate, mock_introspect, client, mock_cfgservice
     ):
         """Test successful credential issuance"""
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = {"credential": "test-credential-data"}
 
         with patch("app.routes.oidc.session_manager") as mock_sm:
@@ -293,7 +293,7 @@ class TestCredentialEndpoint:
                 headers={"Authorization": "Bearer valid-token"},
                 json={
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test-jwt"},
+                    "proofs": {"jwt": ["test-jwt"]},
                 },
             )
 
@@ -306,7 +306,7 @@ class TestCredentialEndpoint:
         self, mock_generate, mock_introspect, client, mock_cfgservice
     ):
         """Test deferred credential response"""
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = {"error": "Pending"}
 
         with patch("app.routes.oidc.session_manager") as mock_sm:
@@ -319,7 +319,7 @@ class TestCredentialEndpoint:
                 headers={"Authorization": "Bearer valid-token"},
                 json={
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test-jwt"},
+                    "proofs": {"jwt": ["test-jwt"]},
                 },
             )
 
@@ -332,7 +332,7 @@ class TestCredentialEndpoint:
         self, mock_generate, mock_introspect, client, mock_cfgservice
     ):
         """Fixed behaviour: non-dict generate_credentials result -> 400 invalid_proof"""
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = ""
 
         with patch("app.routes.oidc.session_manager"):
@@ -341,7 +341,7 @@ class TestCredentialEndpoint:
                 headers={"Authorization": "Bearer valid-token"},
                 json={
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test-jwt"},
+                    "proofs": {"jwt": ["test-jwt"]},
                 },
             )
 
@@ -352,23 +352,22 @@ class TestCredentialEndpoint:
 class TestVerifyIntrospection:
     """Test token introspection verification"""
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_verify_introspection_success(self, mock_request, app):
         """Test successful token introspection"""
         from app.routes.oidc import verify_introspection
 
         mock_response = Mock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"active": True, "username": "test-user"}
+        mock_response.json.return_value = {"active": True, "username": "test-user", "client_id": "wallet"}
         mock_request.return_value = mock_response
 
         with app.app_context():
             result = verify_introspection("valid-token")
 
-        # verify_introspection now returns (username, client_status)
-        assert result == ("test-user", None)
+        assert result == ("test-user", None, "wallet")
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_verify_introspection_inactive_token(self, mock_request, app):
         """Test introspection with inactive token"""
         from app.routes.oidc import verify_introspection
@@ -384,7 +383,7 @@ class TestVerifyIntrospection:
         assert isinstance(result, tuple)
         assert result[1] == 401
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_verify_introspection_network_error(self, mock_request, app):
         """Test introspection with network error"""
         from app.routes.oidc import verify_introspection
@@ -409,7 +408,7 @@ class TestVerifyCredentialRequest:
 
         request = {
             "credential_configuration_id": "test-cred",
-            "proof": {"proof_type": "jwt", "jwt": "test-jwt"},
+            "proofs": {"jwt": ["test-jwt"]},
         }
 
         with app.app_context():
@@ -421,7 +420,7 @@ class TestVerifyCredentialRequest:
         """Test request missing credential identifier"""
         from app.routes.oidc import verify_credential_request
 
-        request = {"proof": {"proof_type": "jwt", "jwt": "test-jwt"}}
+        request = {"proofs": {"jwt": ["test-jwt"]}}
 
         from app.core.errors import OAuthEndpointError
 
@@ -475,7 +474,7 @@ class TestDeferredCredential:
     ):
         """Test successful deferred credential"""
         transaction_id = str(uuid.uuid4())
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = {"credential": "test-credential"}
 
         with patch("app.routes.oidc.session_manager") as mock_sm:
@@ -484,7 +483,7 @@ class TestDeferredCredential:
             mock_session.transaction_id = {
                 transaction_id: {
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test"},
+                    "proofs": {"jwt": ["test"]},
                 }
             }
             mock_sm.get_session.return_value = mock_session
@@ -506,7 +505,7 @@ class TestDeferredCredential:
         """Fixed behaviour: a still-pending deferred request returns 202 with the
         same transaction_id and no notification_id (was 400)"""
         transaction_id = str(uuid.uuid4())
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = {"error": "Pending"}
 
         with patch("app.routes.oidc.session_manager") as mock_sm:
@@ -515,7 +514,7 @@ class TestDeferredCredential:
             mock_session.transaction_id = {
                 transaction_id: {
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test"},
+                    "proofs": {"jwt": ["test"]},
                 }
             }
             mock_sm.get_session.return_value = mock_session
@@ -541,7 +540,7 @@ class TestDeferredCredential:
         transaction_id = str(uuid.uuid4())
         public_jwk = json.loads(jwk.JWK.generate(kty="RSA", size=2048).export_public())
         encryption = {"jwk": public_jwk, "alg": "RSA-OAEP", "enc": "A256GCM"}
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
         mock_generate.return_value = {"credential": "test-credential"}
         with app.app_context():
             from flask import make_response
@@ -556,7 +555,7 @@ class TestDeferredCredential:
             mock_session.transaction_id = {
                 transaction_id: {
                     "credential_configuration_id": "test-cred",
-                    "proof": {"proof_type": "jwt", "jwt": "test"},
+                    "proofs": {"jwt": ["test"]},
                 }
             }
             mock_sm.get_session.return_value = mock_session
@@ -583,7 +582,7 @@ class TestNotification:
     @patch("app.routes.oidc.verify_introspection")
     def test_notification_success(self, mock_introspect, client, mock_cfgservice):
         """Test successful notification"""
-        mock_introspect.return_value = ("test-session-id", None)
+        mock_introspect.return_value = ("test-session-id", None, None)
 
         with patch("app.routes.oidc.session_manager.get_session_by_notification_id") as owner:
             owner.return_value.session_id = "test-session-id"
@@ -894,7 +893,7 @@ class TestGenerateCredentials:
         mock_issue.return_value = {"credentials": [{"credential": "test"}]}
 
         result = generate_credentials(
-            {"credential_configuration_id": "test-cred", "proof": {"proof_type": "jwt", "jwt": token}},
+            {"credential_configuration_id": "test-cred", "proofs": {"jwt": [token]}},
             "test-session-id",
         )
 
@@ -922,7 +921,7 @@ class TestGenerateCredentials:
         from app.routes.oidc import generate_credentials
 
         result = generate_credentials(
-            {"credential_configuration_id": "test-cred", "proof": {"proof_type": "jwt", "jwt": "test-jwt-token"}},
+            {"credential_configuration_id": "test-cred", "proofs": {"jwt": ["test-jwt-token"]}},
             "test-session-id",
         )
 
@@ -943,7 +942,7 @@ class TestGenerateCredentials:
         result = generate_credentials(
             {
                 "credential_configuration_id": "test-cred",
-                "proof": {"proof_type": "attestation", "attestation": "test-attestation-jwt"},
+                "proofs": {"attestation": ["test-attestation-jwt"]},
             },
             "test-session-id",
         )
@@ -957,7 +956,7 @@ class TestGenerateCredentials:
         from app.routes.oidc import generate_credentials
 
         result = generate_credentials(
-            {"credential_configuration_id": "test-cred", "proof": {"proof_type": "jwt", "jwt": self._proof()[0]}},
+            {"credential_configuration_id": "test-cred", "proofs": {"jwt": [self._proof()[0]]}},
             "test-session-id",
         )
 
@@ -1080,7 +1079,7 @@ class TestAuthChoiceFlow:
 class TestPidAuthorization:
     """Test PID authorization endpoint"""
 
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     def test_pid_authorization_success(self, mock_request, client, mock_cfgservice):
         """Test successful PID authorization"""
         mock_response = Mock()
@@ -1158,7 +1157,7 @@ class TestBranchCoverage:
         self, mock_introspect, client, mock_cfgservice
     ):
         """Test credential endpoint with DPoP authorization"""
-        mock_introspect.return_value = ("test-session", None)
+        mock_introspect.return_value = ("test-session", None, None)
 
         with patch("app.routes.oidc.session_manager") as mock_sm, patch(
             "app.routes.oidc.generate_credentials"
@@ -1173,7 +1172,7 @@ class TestBranchCoverage:
                 headers={"Authorization": "DPoP test-token"},
                 json={
                     "credential_configuration_id": "test",
-                    "proof": {"proof_type": "jwt", "jwt": "test"},
+                    "proofs": {"jwt": ["test"]},
                 },
             )
 
@@ -1185,7 +1184,7 @@ class TestBranchCoverage:
 
         request = {
             "credential_indentifier": "test",  # typo
-            "proof": {"proof_type": "jwt", "jwt": "test"},
+            "proofs": {"jwt": ["test"]},
         }
 
         from app.core.errors import OAuthEndpointError

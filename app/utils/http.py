@@ -26,6 +26,7 @@ know the payload comes from the backend.
 
 Attributes:
     DEFAULT_TIMEOUT: Timeout (seconds) applied to outgoing HTTP calls.
+    POOL_MAXSIZE: Connections kept open per host by a :func:`new_session`.
     PAYLOAD_JWT_LIFETIME_SECONDS: Lifetime of a ``payload_jwt``.
 """
 
@@ -37,16 +38,37 @@ import json as std_json
 import logging
 import time
 import urllib.parse
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Mapping, Optional, Set
 
 import jwt
+import requests
 from flask import json, render_template_string
+from requests.adapters import HTTPAdapter
 
 from app.utils.frontend import frontend_config, frontend_id_for_url, is_frontend_url
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30
+POOL_MAXSIZE = 32
+
+
+def new_session() -> requests.Session:
+    """Returns a session for outgoing calls that keeps its connections open.
+
+    Repeated calls to a host skip the TCP and TLS handshakes. The session is
+    shared by the request threads: it has no retries and stores no cookies.
+
+    Returns:
+        The session.
+    """
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_maxsize=POOL_MAXSIZE)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    return session
 
 PAYLOAD_JWT_LIFETIME_SECONDS = 300
 PAYLOAD_JWT_ALGORITHM = "HS256"

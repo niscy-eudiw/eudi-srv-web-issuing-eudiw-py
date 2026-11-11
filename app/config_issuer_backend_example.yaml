@@ -120,12 +120,14 @@ rate_limiting:
 #   credential_offer_request: false
 
 # Token status list service (revocation).
-#   take_url / set_url: endpoints that reserve and update status list entries.
+#   take_batch_url: endpoint that reserves the status list entries of a
+#     credential request, in one call.
+#   set_url: endpoint that updates a status list entry.
 #   api_key: sent to that service. SECRET.
 #   enabled: true adds a status list entry to issued credentials (needed to
 #     revoke them); false issues credentials without one.
 revocation:
-  take_url: "${status_list_url}/take"
+  take_batch_url: "${status_list_url}/take/batch"
   set_url: "${status_list_url}/set"
   api_key: "secret"  # SECRET
   enabled: true
@@ -241,6 +243,11 @@ registration_certificate_jwt:
 # trusted_CAs_path).
 # url: validator endpoint. enabled (default false when the section is absent):
 # true sends the chains to it.
+# cache_ttl (default 300): seconds a "trusted" answer is reused for the same
+#   chain, context and use case, never past the leaf certificate's expiry; 0
+#   disables it. Rejections and errors are never cached; key attestation and
+#   WIA status lists are still checked on every request.
+# cache_max_size (default 256): maximum number of cached answers.
 trust_validator:
   url: "https://trust-validator.eudiw.dev/trust"
   enabled: true

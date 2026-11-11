@@ -216,10 +216,13 @@ def real_credential_metadata(issuer_config):
 
 def test_generate_credentials_end_to_end(issuer_config, country_pki, real_credential_metadata):
     """Proof -> generate_credentials -> in-process credential creation -> signed PID mdoc."""
-    from app.core.state import session_manager
+    from app.core.state import oidc_metadata, session_manager
     from app.services.credential_issuance import generate_credentials
 
     issuer_config.update(proof_config())
+    # A plain jwk proof (no key attestation); the fixture restores the metadata.
+    pid_mdoc = oidc_metadata["credential_configurations_supported"]["eu.europa.ec.eudi.pid_mdoc"]
+    pid_mdoc["proof_types_supported"]["jwt"].pop("key_attestations_required", None)
     proof, _ = proof_jwt()
 
     session_id = "e2e-session"
@@ -238,7 +241,7 @@ def test_generate_credentials_end_to_end(issuer_config, country_pki, real_creden
 
     try:
         result = generate_credentials(
-            {"credential_configuration_id": "eu.europa.ec.eudi.pid_mdoc", "proof": {"proof_type": "jwt", "jwt": proof}},
+            {"credential_configuration_id": "eu.europa.ec.eudi.pid_mdoc", "proofs": {"jwt": [proof]}},
             session_id,
         )
     finally:

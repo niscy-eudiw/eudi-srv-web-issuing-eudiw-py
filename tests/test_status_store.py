@@ -149,6 +149,19 @@ class TestIssuedStatusEntries:
     def test_table_created(self, pool):
         assert "CREATE TABLE IF NOT EXISTS issued_status_entry" in " ".join(pool.db.ddl)
 
+    def test_request_entries_written_in_one_transaction(self, pool):
+        commits = pool.db.commits
+        status_store.record_issued_statuses("s1", [("pid", self._entry(idx, f"id{idx}")) for idx in range(3)])
+
+        assert pool.db.executemany_calls == 1
+        assert pool.db.commits == commits + 1
+        assert sorted(s["status_list"]["idx"] for s in status_store.batch_status_entries(self._entry(0))) == [0, 1, 2]
+
+    def test_no_entries_or_session_writes_nothing(self, pool):
+        status_store.record_issued_statuses("s1", [])
+        status_store.record_issued_statuses(None, [("pid", self._entry(1))])
+        assert pool.db.executemany_calls == 0
+
     def test_siblings_of_presented_entry(self, pool):
         for idx in range(3):
             status_store.record_issued_status("s1", "pid", self._entry(idx, f"id{idx}"))

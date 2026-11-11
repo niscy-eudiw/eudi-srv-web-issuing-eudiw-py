@@ -75,7 +75,7 @@ def _request(proof_jwts):
 
 
 def _single(token):
-    return {"credential_configuration_id": CONFIG_ID, "proof": {"proof_type": "jwt", "jwt": token}}
+    return {"credential_configuration_id": CONFIG_ID, "proofs": {"jwt": [token]}}
 
 
 class TestHolderKeys:
@@ -307,7 +307,7 @@ class TestGenerateCredentials:
         if shape == "proofs":
             request = {"credential_configuration_id": CONFIG_ID, "proofs": {"attestation": ["ka.jwt"]}}
         elif shape == "single":
-            request = {"credential_configuration_id": CONFIG_ID, "proof": {"proof_type": "attestation", "attestation": "ka.jwt"}}
+            request = {"credential_configuration_id": CONFIG_ID, "proofs": {"attestation": ["ka.jwt"]}}
         else:
             token, _ = proof_jwt(attested_key, include_jwk=False, header_extra={"key_attestation": "ka.jwt"})
             request = _request([token])
@@ -400,7 +400,7 @@ class TestJwe:
         return token.serialize(compact=True)
 
     def test_decrypt_round_trip(self, encryption_key):
-        request = {"credential_configuration_id": CONFIG_ID, "proof": {"proof_type": "jwt", "jwt": "x"}}
+        request = {"credential_configuration_id": CONFIG_ID, "proofs": {"jwt": ["x"]}}
         assert ci.decrypt_jwe_credential_request(self._encrypt(json.dumps(request).encode(), encryption_key)) == request
 
     def test_not_a_jwe(self, encryption_key):

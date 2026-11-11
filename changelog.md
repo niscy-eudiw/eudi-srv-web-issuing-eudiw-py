@@ -396,3 +396,29 @@ _30 Oct 2026_
 - `install.md` and `licenses.md` listed gunicorn, which is not a dependency.
 - `install.md`: the Docker steps linked a missing `.env.example` instead of the example configuration.
 - `README.md` linked a missing `api_docs/configuration.md` and `api_docs/credential_offer_create.md`.
+
+## [0.11.1]
+
+### Added
+- `revocation.take_batch_url` (replaces `take_url`): the status list entries of a credential request are reserved in one call.
+- `trust_validator.cache_ttl` (default 300 s) and `cache_max_size` (default 256): trust validator answers that accept a chain are reused, never past the leaf's expiry.
+
+### Changed
+- Outgoing HTTP calls reuse their connections.
+- A credential request is denied when its status list entries cannot be reserved; credentials were issued without one.
+- A key attestation repeated in several proofs of a request is verified once.
+- The statuses of a request's distinct key attestations are checked in one status validator call.
+- The status entries of a request's credentials are recorded in one database transaction.
+- Credential requests must use `proofs`; the pre-1.0 `proof` parameter is no longer accepted.
+- `proofs.attestation` must hold exactly one key attestation.
+- Proof types missing from the configuration's `proof_types_supported` are rejected.
+- JWT proofs must carry a key attestation when the configuration sets `key_attestations_required`.
+- A key attestation in a JWT proof header must carry a valid `c_nonce`.
+- Key attestations must have the `typ` header `key-attestation+jwt`.
+- A JWT proof `iss` must be the client's `client_id` (not checked in the pre-authorized code flow).
+
+### Fixed
+- The nonce, credential request encryption and signing keys were parsed on every request.
+- A holder key proven more than once in a request got several credentials (repeated or overlapping key attestations, or a JWT proof of an attested key).
+- Key attestations with private key material in `attested_keys` were accepted.
+- `x5c` proofs were rejected as having no usable `jwk`.

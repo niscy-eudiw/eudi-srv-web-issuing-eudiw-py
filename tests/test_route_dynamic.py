@@ -357,7 +357,7 @@ class TestDynamicR1:
         self.mock_get_session.return_value = mock_session
 
         # Mock requests.get to prevent real HTTP calls
-        mock_requests_get = patch("app.services.countries.requests.get").start()
+        mock_requests_get = patch("app.services.countries.HTTP.get").start()
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "authorization_endpoint": "https://eu.test/auth"
@@ -445,7 +445,7 @@ class TestDynamicR1:
             },
         ):
             # Mock requests.get to return a fake authorization endpoint
-            mock_requests_get = patch("app.services.countries.requests.get").start()
+            mock_requests_get = patch("app.services.countries.HTTP.get").start()
             mock_response = MagicMock()
             mock_response.json.return_value = {
                 "authorization_endpoint": "https://ee.test/auth"
@@ -576,14 +576,14 @@ class TestDynamicRedirect:
 
         # Mock HTTP requests
         patch(
-            "app.services.countries.requests.get",
+            "app.services.countries.HTTP.get",
             return_value=MagicMock(
                 json=lambda: {"token_endpoint": "https://token.test"},
                 status_code=200
             ),
         ).start()
         patch(
-            "app.services.countries.requests.post",
+            "app.services.countries.HTTP.post",
             return_value=MagicMock(
                 json=lambda: {"access_token": "fake_token"},
                 status_code=200,
@@ -709,7 +709,7 @@ class TestDynamicR2DataCollect:
         mock_2nd_request_get_response.json.return_value = {"data": "sample"}
         
         mock_request_get = MagicMock(side_effect=[mock_1st_request_get_response, mock_2nd_request_get_response])
-        monkeypatch.setattr("app.services.countries.requests.get", mock_request_get)
+        monkeypatch.setattr("app.services.countries.HTTP.get", mock_request_get)
 
         result = dynamic_R2_data_collect(
             country="sample", session_id="test_id", access_token=None
@@ -717,7 +717,7 @@ class TestDynamicR2DataCollect:
 
         assert result == {'nationality': ['sample'], 'nationalities': ['sample']}
 
-    @patch("app.services.countries.requests.get")
+    @patch("app.services.countries.HTTP.get")
     @patch("app.routes.dynamic.session_manager.update_user_data")
     @patch("app.routes.dynamic.session_manager.get_session")
     @patch.dict(
@@ -782,7 +782,7 @@ class TestDynamicR2DataCollect:
         assert result["birth_date"] == "1990-01-01"
         assert "nationality" in result
 
-    @patch("app.services.countries.requests.get")
+    @patch("app.services.countries.HTTP.get")
     @patch("app.routes.dynamic.session_manager.get_session")
     @patch.dict(
         "app.routes.dynamic.CONFIGURATION", clear=True,
@@ -830,7 +830,7 @@ class TestDynamicR2DataCollect:
         assert result["field"] == "value"
 
 
-    @patch("app.services.countries.requests.get")
+    @patch("app.services.countries.HTTP.get")
     @patch("app.routes.dynamic.session_manager.update_user_data")
     def test_oauth_userinfo_failure_raises_connector_error(self, mock_update, mock_requests):
         """Connector failures now raise CountryConnectorError instead of returning None"""
@@ -2255,7 +2255,7 @@ class TestGenerateConnectorAuthorizationUrl:
             "authorization_endpoint": "https://connector.auth/authorize"
         }
         patcher_requests_get = patch(
-            "app.services.countries.requests.get", return_value=mock_response
+            "app.services.countries.HTTP.get", return_value=mock_response
         )
         self.mock_requests_get = patcher_requests_get.start()
 

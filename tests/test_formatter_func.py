@@ -66,7 +66,7 @@ class TestMdocFormatter:
     @patch("app.services.formatters.serialization.load_pem_private_key")
     @patch("app.services.formatters.urlsafe_b64encode_nopad", return_value=b"signed_mdoc")
     @patch("app.services.formatters.MdocCborIssuer")
-    @patch("app.services.revocation_status.requests.post")
+    @patch("app.services.revocation_status.HTTP.post")
     @patch("app.services.formatters.session_manager")
     @patch_configuration({ # Mock country config
         "countries": {
@@ -145,7 +145,7 @@ class TestMdocFormatter:
         "app.services.formatters.urlsafe_b64encode_nopad", return_value=b"signed_mdoc_batch"
     )
     @patch("app.services.formatters.MdocCborIssuer")
-    @patch("app.services.revocation_status.requests.post")
+    @patch("app.services.revocation_status.HTTP.post")
     @patch("app.services.formatters.session_manager")
     @patch_configuration({ # Mock country config
         "countries": {
@@ -220,7 +220,7 @@ class TestMdocFormatter:
         return_value=b"signed_mdoc_revocation",
     )
     @patch("app.services.formatters.MdocCborIssuer")
-    @patch("app.services.revocation_status.requests.post")
+    @patch("app.services.revocation_status.HTTP.post")
     @patch("app.services.formatters.session_manager")
     @patch_configuration({ # Mock country config
         "countries": {
@@ -239,7 +239,7 @@ class TestMdocFormatter:
         "revocation": {
             "enabled": True,
             "api_key": "Fake API-Key",
-            "take_url": "Fake Take URL"
+            "take_batch_url": "Fake Take URL"
         }
     })
     def test_revocation_branch(
@@ -274,14 +274,14 @@ class TestMdocFormatter:
         # Mock requests.post to return JSON
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = { "revoked": False, "identifier_list": {"id": "abc123" } }
+        mock_response.json.return_value = {"items": [{"revoked": False, "identifier_list": {"id": "abc123"}}]}
         mock_requests_post.return_value = mock_response
 
         # Mock MdocCborIssuer instance
         mock_mdoci_instance = MagicMock()
         mock_MdocCborIssuer.return_value = mock_mdoci_instance
 
-        with patch("app.services.formatters.record_issued_status") as record:
+        with patch("app.services.revocation_status.record_issued_statuses") as record:
             result = mdocFormatter(
                 data=sample_data,
                 credential_metadata=credential_metadata,
@@ -296,9 +296,13 @@ class TestMdocFormatter:
         mock_session_manager.update_key_status_by_key.assert_called_once()
         called_revocation = mock_mdoci_instance.new.call_args.kwargs["revocation"]
         assert called_revocation == { "revoked": False, "identifier_list": {"id": b'abc123' } }
+        assert mock_requests_post.call_args.kwargs["json"]["count"] == 1
         # #167: recorded for batch revocation
         record.assert_called_once()
-        assert record.call_args.args[:2] == (session_id, credential_metadata["doctype"])
+        recorded_session, recorded = record.call_args.args
+        assert recorded_session == session_id
+        # Recorded as reserved: the identifier is text, not the mdoc's bytes.
+        assert recorded == [(credential_metadata["doctype"], {"revoked": False, "identifier_list": {"id": "abc123"}})]
 
         assert result == b"signed_mdoc_revocation"
 
@@ -550,7 +554,7 @@ class TestSDJWTFormatter:
         "app.services.formatters.sdjwtNestedClaims", return_value={"claim_wrapped": "value"}
     )
     @patch("app.services.formatters.session_manager")
-    @patch("app.services.revocation_status.requests.post")
+    @patch("app.services.revocation_status.HTTP.post")
     @patch_configuration({ # Mock country config
         "service_url": "Fake_URL",
         "frontend": {"default": "fe", "frontends_config": {"fe": {"url": "Fake_Frontend_URL"}}},
@@ -654,7 +658,7 @@ class TestSDJWTFormatter:
         "app.services.formatters.sdjwtNestedClaims", return_value={"claim_wrapped": "value"}
     )
     @patch("app.services.formatters.session_manager")
-    @patch("app.services.revocation_status.requests.post")
+    @patch("app.services.revocation_status.HTTP.post")
     @patch_configuration({ # Mock country config
         "service_url": "Fake_URL",
         "frontend": {"default": "fe", "frontends_config": {"fe": {"url": "Fake_Frontend_URL"}}},
@@ -675,7 +679,7 @@ class TestSDJWTFormatter:
         "revocation": {
             "enabled": True,
             "api_key": "Fake API-Key",
-            "take_url": "Fake Take URL"
+            "take_batch_url": "Fake Take URL"
         }
     })
     def test_revocation_branch(
@@ -715,7 +719,7 @@ class TestSDJWTFormatter:
         # Mock requests.post to return JSON
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"revoked": False}
+        mock_response.json.return_value = {"items": [{"revoked": False}]}
         mock_requests_post.return_value = mock_response
 
         # Mock SDJWTIssuer instance
@@ -727,7 +731,7 @@ class TestSDJWTFormatter:
         mock_session.max_credential_exp = None
         mock_sdjwt_session_manager.get_session.return_value = mock_session
 
-        with patch("app.services.formatters.record_issued_status") as record:
+        with patch("app.services.revocation_status.record_issued_statuses") as record:
             result = sdjwtFormatter(
                 PID,
                 country,
@@ -738,7 +742,8 @@ class TestSDJWTFormatter:
         mock_requests_post.assert_called_once()
         assert mock_requests_post.call_args.args[0] == "Fake Take URL"
         assert mock_requests_post.call_args.kwargs["headers"]["X-Api-Key"] == "Fake API-Key"
-        assert "doctype=vct_value&country=FC" in mock_requests_post.call_args.kwargs["data"]
+        body = mock_requests_post.call_args.kwargs["json"]
+        assert (body["doctype"], body["country"], body["count"]) == ("vct_value", "FC", 1)
         assert mock_requests_post.call_args.kwargs["timeout"]
         mock_sdjwt_session_manager.update_key_status_by_key.assert_called_once_with(
             session_id="test-session-id",
@@ -747,7 +752,7 @@ class TestSDJWTFormatter:
         )
         claims = mock_SDJWTIssuer.call_args.args[0]
         assert claims["status"] == {"revoked": False}
-        record.assert_called_once_with("test-session-id", "vct_value", {"revoked": False})
+        record.assert_called_once_with("test-session-id", [("vct_value", {"revoked": False})])
         mock_sdjwtNestedClaims.assert_called_once()
         mock_SDJWTIssuer.assert_called_once()
         assert result == "sdjwt_token_revocation"

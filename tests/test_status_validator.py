@@ -53,7 +53,7 @@ class TestCheckStatusListRevocation:
     """Single-check mode: POST /status {idx, uri, validation_context}."""
 
     def test_valid_entry(self, status_config):
-        with patch("app.services.auth_server.requests.post", return_value=_response(body={"valid": True, "status": 0})) as post:
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body={"valid": True, "status": 0})) as post:
             assert check_status_list_revocation(URL, 7, STATUS_URI) is False
         assert post.call_args.kwargs["json"] == {
             "idx": 7,
@@ -62,19 +62,19 @@ class TestCheckStatusListRevocation:
         }
 
     def test_revoked_entry(self, status_config):
-        with patch("app.services.auth_server.requests.post", return_value=_response(body={"valid": False, "status": 1})):
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body={"valid": False, "status": 1})):
             assert check_status_list_revocation(URL, 7, STATUS_URI) is True
 
     def test_context_from_configuration(self):
         cfg = {"status_validator": {"enabled": True, "url": URL, "validation_context": "Custom"}}
         with patch_configuration(cfg), patch(
-            "app.services.auth_server.requests.post", return_value=_response(body={"valid": True})
+            "app.services.auth_server.HTTP.post", return_value=_response(body={"valid": True})
         ) as post:
             check_status_list_revocation(URL, 1, STATUS_URI)
         assert post.call_args.kwargs["json"]["validation_context"] == "Custom"
 
     def test_explicit_context(self, status_config):
-        with patch("app.services.auth_server.requests.post", return_value=_response(body={"valid": True})) as post:
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body={"valid": True})) as post:
             check_status_list_revocation(URL, 1, STATUS_URI, validation_context="PIDStatus")
         assert post.call_args.kwargs["json"]["validation_context"] == "PIDStatus"
 
@@ -87,22 +87,22 @@ class TestCheckStatusListRevocation:
         ],
     )
     def test_error_statuses_raise_with_message(self, status_config, status, error):
-        with patch("app.services.auth_server.requests.post", return_value=_response(status, {"error": error})):
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(status, {"error": error})):
             with pytest.raises(StatusCheckError, match=f"HTTP {status}: {error}"):
                 check_status_list_revocation(URL, 1, STATUS_URI)
 
     def test_network_error(self, status_config):
-        with patch("app.services.auth_server.requests.post", side_effect=requests.ConnectionError("down")):
+        with patch("app.services.auth_server.HTTP.post", side_effect=requests.ConnectionError("down")):
             with pytest.raises(StatusCheckError, match="unreachable"):
                 check_status_list_revocation(URL, 1, STATUS_URI)
 
     def test_missing_valid_flag(self, status_config):
-        with patch("app.services.auth_server.requests.post", return_value=_response(body={"status": 0})):
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body={"status": 0})):
             with pytest.raises(StatusCheckError, match="no 'valid' flag"):
                 check_status_list_revocation(URL, 1, STATUS_URI)
 
     def test_non_json_error_body(self, status_config):
-        with patch("app.services.auth_server.requests.post", return_value=_response(500, None, text="boom")):
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(500, None, text="boom")):
             with pytest.raises(StatusCheckError, match="HTTP 500: boom"):
                 check_status_list_revocation(URL, 1, STATUS_URI)
 
@@ -142,7 +142,7 @@ class TestIssuanceFailsClosed:
         check.assert_not_called()
 
     def test_wia_valid(self, app, status_config):
-        assert self._verify(app, revoked=False) == ("session-1", self.CLIENT_STATUS)
+        assert self._verify(app, revoked=False) == ("session-1", self.CLIENT_STATUS, None)
 
     def test_wia_revoked(self, app, status_config):
         response, status = self._verify(app, revoked=True)
@@ -196,7 +196,7 @@ class TestNightlyBatch:
                 {"index": 0, "valid": True, "status": 0, "status_code": 200},
             ]
         }
-        with patch("app.services.nightly_sweep.requests.post", return_value=_response(body=body)) as post:
+        with patch("app.services.nightly_sweep.HTTP.post", return_value=_response(body=body)) as post:
             results = nightly_sweep.check_statuses_batch([_entry(10), _entry(11)])
 
         assert [r["valid"] for r in results] == [True, False]
@@ -209,7 +209,7 @@ class TestNightlyBatch:
 
     def test_malformed_entries_not_sent(self, status_config):
         body = {"results": [{"index": 0, "valid": False, "status": 1, "status_code": 200}]}
-        with patch("app.services.nightly_sweep.requests.post", return_value=_response(body=body)) as post:
+        with patch("app.services.nightly_sweep.HTTP.post", return_value=_response(body=body)) as post:
             results = nightly_sweep.check_statuses_batch([{"status_list": {"idx": 1}}, _entry(5)])
 
         assert post.call_args.kwargs["json"]["checks"] == [
@@ -220,19 +220,19 @@ class TestNightlyBatch:
         assert [nightly_sweep.is_revoked(r) for r in results] == [False, True]
 
     def test_only_malformed_entries_makes_no_request(self, status_config):
-        with patch("app.services.nightly_sweep.requests.post") as post:
+        with patch("app.services.nightly_sweep.HTTP.post") as post:
             results = nightly_sweep.check_statuses_batch([{}, {"status_list": {"uri": "x"}}])
         post.assert_not_called()
         assert results == [{"error": "malformed_status_entry"}] * 2
 
     def test_per_item_error_is_not_revoked(self, status_config):
         body = {"results": [{"index": 0, "error": "rejected by the trust validator", "status_code": 403}]}
-        with patch("app.services.nightly_sweep.requests.post", return_value=_response(body=body)):
+        with patch("app.services.nightly_sweep.HTTP.post", return_value=_response(body=body)):
             results = nightly_sweep.check_statuses_batch([_entry(1)])
         assert nightly_sweep.is_revoked(results[0]) is False
 
     def test_request_failure_marks_chunk(self, status_config):
-        with patch("app.services.nightly_sweep.requests.post", return_value=_response(400, {"error": "bad"})):
+        with patch("app.services.nightly_sweep.HTTP.post", return_value=_response(400, {"error": "bad"})):
             results = nightly_sweep.check_statuses_batch([_entry(1), {}])
         assert results == [{"error": "request_failed"}, {"error": "malformed_status_entry"}]
 
@@ -240,7 +240,7 @@ class TestNightlyBatch:
         def reply(url, json, **kwargs):
             return _response(body={"results": [{"index": i, "valid": True} for i in range(len(json["checks"]))]})
 
-        with patch("app.services.nightly_sweep.requests.post", side_effect=reply) as post:
+        with patch("app.services.nightly_sweep.HTTP.post", side_effect=reply) as post:
             results = nightly_sweep.check_statuses_batch([_entry(i) for i in range(205)])
 
         assert [len(c.kwargs["json"]["checks"]) for c in post.call_args_list] == [100, 100, 5]

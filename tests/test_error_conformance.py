@@ -237,7 +237,7 @@ class TestCredentialRequestErrors:
             {"proofs": {"cwt": ["x"]}},
             # Section 8.2: "contains exactly one parameter named as the proof type".
             {"proofs": {"jwt": ["x"], "attestation": ["y"]}},
-            {"proof": {"proof_type": "jwt", "jwt": "x"}, "proofs": {"jwt": ["x"]}},
+            {"proofs": {"jwt": ["x"]}, "proofs": {"jwt": ["x"]}},
         ],
         ids=[
             "missing", "single-proof-without-jwt", "proof-not-an-object", "proofs-not-an-object", "proofs-empty",

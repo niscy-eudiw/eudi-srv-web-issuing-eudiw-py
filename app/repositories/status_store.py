@@ -30,7 +30,7 @@ one presented instance of a batch revokes all of them (see
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -290,45 +290,67 @@ def _pointer(status: Mapping[str, Any], name: str, key: str) -> tuple[Any, Any]:
 def record_issued_status(session_id: str | None, credential_type: str, status: Mapping[str, Any]) -> None:
     """Records a status entry reserved for one issued credential instance.
 
-    Best effort: issuance goes on when the database is unavailable, and only
-    the presented instance can then be revoked.
+    Same as :func:`record_issued_statuses` with one entry.
 
     Args:
         session_id: Issuance session (nothing is recorded without one).
         credential_type: Doctype (mdoc) or ``vct`` (SD-JWT).
         status: The reserved ``status_list`` / ``identifier_list`` pointers.
     """
-    if not session_id:
+    record_issued_statuses(session_id, [(credential_type, status)])
+
+
+def record_issued_statuses(
+    session_id: str | None, entries: Sequence[Tuple[str, Mapping[str, Any]]]
+) -> None:
+    """Records the status entries reserved for issued credential instances.
+
+    All rows are written in one transaction. Best effort: issuance goes on
+    when the database is unavailable, and only the presented instance can
+    then be revoked.
+
+    Args:
+        session_id: Issuance session (nothing is recorded without one).
+        entries: ``(credential_type, status)`` per instance: the doctype
+            (mdoc) or ``vct`` (SD-JWT) and the reserved ``status_list`` /
+            ``identifier_list`` pointers.
+    """
+    if not session_id or not entries:
         return
-    status_list_uri, status_list_idx = _pointer(status, "status_list", "idx")
-    identifier_list_uri, identifier_list_id = _pointer(status, "identifier_list", "id")
-    identifier_list = status.get("identifier_list")
-    if identifier_list is not None:
-        identifier_list = {"uri": identifier_list_uri, "id": identifier_list_id}
+    rows = []
+    for credential_type, status in entries:
+        status_list_uri, status_list_idx = _pointer(status, "status_list", "idx")
+        identifier_list_uri, identifier_list_id = _pointer(status, "identifier_list", "id")
+        identifier_list = status.get("identifier_list")
+        if identifier_list is not None:
+            identifier_list = {"uri": identifier_list_uri, "id": identifier_list_id}
+        rows.append(
+            (
+                session_id,
+                credential_type,
+                to_jsonb(status.get("status_list")),
+                to_jsonb(identifier_list),
+                status_list_uri,
+                status_list_idx,
+                identifier_list_uri,
+                identifier_list_id,
+            )
+        )
     try:
         with _require_pool().connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
+                cur.executemany(
                     """
                     INSERT INTO issued_status_entry
                         (session_id, credential_type, status_list, identifier_list,
                          status_list_uri, status_list_idx, identifier_list_uri, identifier_list_id)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (
-                        session_id,
-                        credential_type,
-                        to_jsonb(status.get("status_list")),
-                        to_jsonb(identifier_list),
-                        status_list_uri,
-                        status_list_idx,
-                        identifier_list_uri,
-                        identifier_list_id,
-                    ),
+                    rows,
                 )
             conn.commit()
     except Exception:
-        logger.exception(f"Failed to record issued status entry for session_id {session_id}")
+        logger.exception(f"Failed to record {len(rows)} issued status entries for session_id {session_id}")
 
 
 def batch_status_entries(status: Mapping[str, Any]) -> List[Dict[str, Any]]:

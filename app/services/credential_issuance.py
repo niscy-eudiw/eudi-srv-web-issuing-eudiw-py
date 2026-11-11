@@ -38,6 +38,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 import jwt
@@ -50,7 +51,7 @@ from app.core.log_utils import safe
 from app.core.errors import CertificateVerificationError
 from app.core.state import oidc_metadata, session_manager
 from app.repositories.nonce_store import used_nonces
-from app.services.auth_server import StatusCheckError, check_status_list_revocation
+from app.services.auth_server import StatusCheckError, check_status_list_revocation, check_status_list_revocations
 from app.services.dynamic_formatter import issue_credentials_for_session
 from app.services.frontend_metadata import issuer_metadata_template
 from app.services.trust import (
@@ -113,6 +114,25 @@ class ProvenKeys:
     keys: List[Dict[str, Any]] = field(default_factory=list)
     ka_exps: List[int] = field(default_factory=list)
     verified: bool = False
+
+
+@dataclass
+class _RequestAttestations:
+    """The key attestations and holder keys of one credential request.
+
+    Attributes:
+        verified: Claims of every verified attestation, by its JWT.
+        batch_status: Check the attestations' status lists together, in one
+            validator call, once every proof is verified (the request has
+            several distinct attestations); otherwise each is checked as it
+            is verified.
+        holder_keys: Device keys collected so far (:func:`_holder_key`); a
+            key proven twice is bound once.
+    """
+
+    verified: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    batch_status: bool = False
+    holder_keys: set = field(default_factory=set)
 
 
 class CredentialValidityError(Exception):
@@ -201,6 +221,23 @@ def _nonce_single_use() -> bool:
     return bool((CONFIGURATION.get("proof_validation") or {}).get("single_use_nonce", True))
 
 
+@lru_cache(maxsize=8)
+def jwk_from_pem(pem: bytes) -> jwk.JWK:
+    """Parses a configured PEM key once.
+
+    Parsing (and validating) an RSA key costs tens of milliseconds; the
+    parsed key is reused for every request. Keyed by the PEM itself, so a
+    replaced key is parsed again.
+
+    Args:
+        pem: PEM encoded key.
+
+    Returns:
+        The key.
+    """
+    return jwk.JWK.from_pem(pem)
+
+
 def verify_c_nonce(c_nonce: Any, nonces: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """Checks that a ``c_nonce`` was issued by :func:`create_c_nonce` and is still valid.
 
@@ -230,7 +267,7 @@ def verify_c_nonce(c_nonce: Any, nonces: Optional[Dict[str, float]] = None) -> D
         raise InvalidNonceError("c_nonce is not valid")
     try:
         token = jwe.JWE()
-        token.deserialize(c_nonce, key=jwk.JWK.from_pem(CONFIGURATION["keys"]["nonce_key"]))
+        token.deserialize(c_nonce, key=jwk_from_pem(CONFIGURATION["keys"]["nonce_key"]))
         claims = json.loads(token.payload)
     except Exception as e:
         raise InvalidNonceError("c_nonce is not valid") from e
@@ -295,13 +332,15 @@ def verify_proof_jwt(
     session_id: str,
     signing_jwks: Optional[List[Dict[str, Any]]] = None,
     nonces: Optional[Dict[str, float]] = None,
+    client_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Verifies an OpenID4VCI JWT proof of possession.
 
     Checks ``typ`` (``openid4vci-proof+jwt``), ``alg``, the signature (with
     the ``jwk`` header, or one of ``signing_jwks`` for proofs backed by a key
     attestation), ``aud`` (the credential issuer identifier), ``iat``
-    freshness and, unless disabled, the ``nonce`` (a valid ``c_nonce``).
+    freshness, ``iss`` (when present and ``client_id`` is given) and, unless
+    disabled, the ``nonce`` (a valid ``c_nonce``).
 
     Args:
         proof_jwt: Compact proof JWT.
@@ -309,6 +348,9 @@ def verify_proof_jwt(
         signing_jwks: Keys allowed to sign the proof instead of the ``jwk``
             header (the attested keys of a key attestation).
         nonces: When given, receives ``jti -> exp`` of the proof's ``c_nonce``.
+        client_id: Client the access token was issued to; a proof ``iss``
+            must equal it (OpenID4VCI 1.0 appendix F.1). ``None`` skips the
+            check (pre-authorized code flow).
 
     Returns:
         The verified proof claims.
@@ -356,6 +398,8 @@ def verify_proof_jwt(
 
     if claims["iat"] < time.time() - PROOF_MAX_AGE_SECONDS:
         raise InvalidProofError("Proof JWT is too old")
+    if client_id is not None and "iss" in claims and claims["iss"] != client_id:
+        raise InvalidProofError("Proof JWT iss is not the client_id")
     if _nonce_required():
         verify_c_nonce(claims.get("nonce"), nonces)
 
@@ -378,6 +422,41 @@ def _holder_key(jwk_dict: Dict[str, Any]) -> str:
     device_key = pKfromJWK(jwk_dict)
     if not isinstance(device_key, str):
         raise InvalidProofError("Credential Issuer only supports P-256, P-384 and P-521 holder keys")
+    return device_key
+
+
+def _bind_holder_key(
+    pub_keys: List[Dict[str, Any]],
+    proof_type: str,
+    jwk_dict: Dict[str, Any],
+    session_id: str,
+    attestations: Optional[_RequestAttestations] = None,
+) -> str:
+    """Adds a proven holder key to ``pub_keys`` unless the request already bound it.
+
+    Credentials bound to the same key are linkable, so a key reached through
+    several proofs or key attestations gets one credential.
+
+    Args:
+        pub_keys: Holder keys (mutated).
+        proof_type: ``jwt`` or ``attestation`` (the formatter's key source).
+        jwk_dict: Proven public JWK.
+        session_id: Issuance session (for logging).
+        attestations: The request's state; ``None`` binds every key.
+
+    Returns:
+        The device key.
+
+    Raises:
+        InvalidProofError: If the key is on an unsupported curve.
+    """
+    device_key = _holder_key(jwk_dict)
+    if attestations is not None:
+        if device_key in attestations.holder_keys:
+            logger.debug(f", Session ID: {session_id}, Holder key already bound by this request, skipped")
+            return device_key
+        attestations.holder_keys.add(device_key)
+    pub_keys.append({proof_type: device_key})
     return device_key
 
 
@@ -429,11 +508,13 @@ def _key_storage_status_list(claims: Dict[str, Any]) -> Dict[str, Any]:
     return status_list
 
 
-def decode_verify_attestation(jwt_raw: str) -> Dict[str, Any]:
+def decode_verify_attestation(jwt_raw: str, check_status: bool = True) -> Dict[str, Any]:
     """Verifies a key attestation JWT and checks its revocation status.
 
     Args:
         jwt_raw: Key attestation JWT.
+        check_status: Check the revocation status now; ``False`` when the
+            caller checks it with :func:`check_attestation_statuses`.
 
     Returns:
         The attestation claims.
@@ -443,7 +524,7 @@ def decode_verify_attestation(jwt_raw: str) -> Dict[str, Any]:
     It must be signed with ES256, ES384 or ES512 (TS3 2.6). ``iat`` and
     ``exp`` are required, ``iat`` may be at most
     :func:`_key_attestation_max_age` old, ``typ`` must be
-    :data:`KEY_ATTESTATION_TYP` when present, and ``key_storage_status``
+    :data:`KEY_ATTESTATION_TYP` (OpenID4VCI 1.0 appendix D.1), and ``key_storage_status``
     must be well-formed (:func:`_key_storage_status_list`).
 
     Raises:
@@ -464,35 +545,62 @@ def decode_verify_attestation(jwt_raw: str) -> Dict[str, Any]:
     )
 
     status_list = _key_storage_status_list(claims)
-    if CONFIGURATION["status_validator"]["enabled"]:
-        try:
-            revoked = check_status_list_revocation(
-                url=CONFIGURATION["status_validator"]["url"],
-                status_idx=status_list["idx"],
-                status_uri=status_list["uri"],
-            )
-        except StatusCheckError as e:
-            # Fail closed: an attestation whose status cannot be checked is not accepted.
-            raise KeyAttestationStatusError(f"Key Attestation status could not be verified: {e}") from e
-        if revoked:
-            raise KARevokedError("Key Attestation is revoked")
+    if check_status:
+        check_attestation_statuses([status_list])
     return claims
 
 
+def check_attestation_statuses(status_lists: List[Dict[str, Any]]) -> None:
+    """Checks the revocation status of key attestations.
+
+    One attestation is checked with a single validator call, several with
+    one batch call.
+
+    Args:
+        status_lists: ``key_storage_status.status.status_list`` pointers.
+
+    Raises:
+        KARevokedError: If any attestation is revoked.
+        KeyAttestationStatusError: If any status cannot be verified.
+    """
+    if not CONFIGURATION["status_validator"]["enabled"] or not status_lists:
+        return
+    url = CONFIGURATION["status_validator"]["url"]
+    try:
+        if len(status_lists) == 1:
+            revoked = [
+                check_status_list_revocation(
+                    url=url, status_idx=status_lists[0]["idx"], status_uri=status_lists[0]["uri"]
+                )
+            ]
+        else:
+            revoked = check_status_list_revocations(url, status_lists)
+    except StatusCheckError as e:
+        # Fail closed: an attestation whose status cannot be checked is not accepted.
+        raise KeyAttestationStatusError(f"Key Attestation status could not be verified: {e}") from e
+    if any(revoked):
+        raise KARevokedError("Key Attestation is revoked")
+
+
 def _register_attested_keys(
-    claims: Dict[str, Any], session_id: str, pub_keys: List[Dict[str, Any]], ka_exps: List[int]
+    claims: Dict[str, Any],
+    session_id: str,
+    pub_keys: List[Dict[str, Any]],
+    ka_exps: List[int],
+    attestations: Optional[_RequestAttestations] = None,
 ) -> None:
     """Records a verified key attestation and its attested keys.
 
     The KA status is appended to the session's client status, each attested
-    key is added under it and to ``pub_keys``, and the KA expiry is
-    collected into ``ka_exps``.
+    key is added under it and to ``pub_keys`` (once per request, see
+    :func:`_bind_holder_key`), and the KA expiry is collected into ``ka_exps``.
 
     Args:
         claims: Verified attestation claims.
         session_id: Issuance session.
         pub_keys: Holder keys collected so far (mutated).
         ka_exps: KA ``key_storage_status.exp`` values (mutated).
+        attestations: The request's state (holder keys bound so far).
     """
     key_storage_status = claims.get("key_storage_status")
     if key_storage_status and key_storage_status.get("exp") is not None:
@@ -504,8 +612,7 @@ def _register_attested_keys(
     )
 
     for attested_jwk in claims["attested_keys"]:
-        device_key = _holder_key(attested_jwk)
-        pub_keys.append({"attestation": device_key})
+        device_key = _bind_holder_key(pub_keys, "attestation", attested_jwk, session_id, attestations)
         if ka_index is not None:
             session_manager.add_key_to_key_storage_status(
                 session_id=session_id, key_storage_status_index=ka_index, key=device_key
@@ -518,16 +625,21 @@ def _verified_attestation(
     origin: str,
     require_nonce: bool,
     nonces: Optional[Dict[str, float]] = None,
+    attestations: Optional[_RequestAttestations] = None,
 ) -> Dict[str, Any]:
     """Verifies a key attestation (signature, trust, revocation, optionally nonce).
+
+    An attestation already verified for the same request is not verified
+    again; its nonce is still checked.
 
     Args:
         attestation: Key attestation JWT.
         session_id: Issuance session.
         origin: Where the attestation came from (for logging).
         require_nonce: Whether the attestation must carry a valid ``c_nonce``
-            (when used directly as the proof).
+            (OpenID4VCI 1.0 appendices F.1 and F.3).
         nonces: When given, receives ``jti -> exp`` of the attestation's ``c_nonce``.
+        attestations: The request's verified attestations (updated).
 
     Returns:
         The attestation claims.
@@ -536,16 +648,25 @@ def _verified_attestation(
         InvalidProofError: If the attestation is revoked, untrusted, invalid
             or lacks a valid nonce.
     """
-    try:
-        claims = decode_verify_attestation(attestation)
-    except KeyAttestationStatusError as e:
-        logger.warning(f", Session ID: {session_id}, Key attestation rejected ({origin}): {safe(e)}")
-        raise InvalidProofError(str(e)) from e
-    except (CertificateVerificationError, ValueError, jwt.PyJWTError) as e:
-        logger.warning(f", Session ID: {session_id}, Key attestation rejected ({origin}): {safe(e)}")
-        raise InvalidProofError("Key attestation is not valid") from e
-    if not isinstance(claims.get("attested_keys"), list) or not claims["attested_keys"]:
-        raise InvalidProofError("Key attestation has no attested_keys")
+    claims = attestations.verified.get(attestation) if attestations is not None else None
+    if claims is None:
+        try:
+            if attestations is not None and attestations.batch_status:
+                claims = decode_verify_attestation(attestation, check_status=False)
+            else:
+                claims = decode_verify_attestation(attestation)
+        except KeyAttestationStatusError as e:
+            logger.warning(f", Session ID: {session_id}, Key attestation rejected ({origin}): {safe(e)}")
+            raise InvalidProofError(str(e)) from e
+        except (CertificateVerificationError, ValueError, jwt.PyJWTError) as e:
+            logger.warning(f", Session ID: {session_id}, Key attestation rejected ({origin}): {safe(e)}")
+            raise InvalidProofError("Key attestation is not valid") from e
+        if not isinstance(claims.get("attested_keys"), list) or not claims["attested_keys"]:
+            raise InvalidProofError("Key attestation has no attested_keys")
+        if any(not isinstance(key, dict) or "d" in key for key in claims["attested_keys"]):
+            raise InvalidProofError("Key attestation attested_keys must be public JWKs")
+        if attestations is not None:
+            attestations.verified[attestation] = claims
     if require_nonce and _nonce_required():
         verify_c_nonce(claims.get("nonce"), nonces)
     return claims
@@ -602,6 +723,20 @@ def max_proofs(credential_configuration_id: str) -> int:
     return int(batch_size) if batch_size else 1
 
 
+def _proof_types_supported(credential_configuration_id: str) -> Optional[Dict[str, Any]]:
+    """Returns the configuration's ``proof_types_supported``.
+
+    Args:
+        credential_configuration_id: Configuration id.
+
+    Returns:
+        Proof type -> its metadata, or ``None`` when not advertised (any
+        proof type is then accepted).
+    """
+    supported = _credential_config(credential_configuration_id).get("proof_types_supported")
+    return supported if isinstance(supported, dict) else None
+
+
 def _proof_count(credential_request: Dict[str, Any]) -> int:
     """Counts the proofs of a credential request without decoding them.
 
@@ -609,10 +744,8 @@ def _proof_count(credential_request: Dict[str, Any]) -> int:
         credential_request: Validated credential request.
 
     Returns:
-        1 for a single ``proof``, else the number of ``proofs`` entries.
+        The number of ``proofs`` entries.
     """
-    if credential_request.get("proof") is not None and "proofs" not in credential_request:
-        return 1
     proofs = credential_request.get("proofs")
     if not isinstance(proofs, dict):
         return 0
@@ -683,15 +816,20 @@ def _collect_jwt_proof(
     pub_keys: List[Dict[str, Any]],
     ka_exps: List[int],
     nonces: Optional[Dict[str, float]] = None,
+    attestations: Optional[_RequestAttestations] = None,
+    ka_required: bool = False,
+    client_id: Optional[str] = None,
 ) -> None:
     """Verifies one JWT proof and records the holder key(s) it proves.
 
     A proof with a ``key_attestation`` header must be signed by one of the
-    attested keys; all attested keys are then issued to (its ``kid``, if any,
-    names one of them). Otherwise the proof is signed by its ``jwk`` header
-    key, or by the key of its ``kid`` DID URL (``did:jwk`` / ``did:key``),
-    which becomes the holder key. ``jwk``, ``kid`` and ``x5c`` are mutually
-    exclusive (OpenID4VCI 1.0 appendix F.1).
+    attested keys, and the attestation must carry a valid ``c_nonce``; all
+    attested keys are then issued to (its ``kid``, if any, names one of
+    them), once per attestation however many proofs carry it. Otherwise the
+    proof is signed by its ``jwk`` header key, or by the key of its ``kid``
+    DID URL (``did:jwk`` / ``did:key``), which becomes the holder key.
+    ``jwk``, ``kid`` and ``x5c`` are mutually exclusive, and ``x5c`` is not
+    supported (OpenID4VCI 1.0 appendix F.1).
 
     Args:
         proof_jwt: Compact proof JWT.
@@ -699,6 +837,10 @@ def _collect_jwt_proof(
         pub_keys: Holder keys (mutated).
         ka_exps: KA expiry values (mutated).
         nonces: Receives the proof's ``c_nonce`` (see :func:`verify_c_nonce`).
+        attestations: The request's verified attestations (updated).
+        ka_required: The configuration requires a key attestation
+            (``key_attestations_required``).
+        client_id: Expected proof ``iss`` (see :func:`verify_proof_jwt`).
 
     Raises:
         InvalidProofError: If the proof or its key attestation is invalid.
@@ -714,10 +856,21 @@ def _collect_jwt_proof(
         raise InvalidProofError("Proof JWT must not combine jwk, kid and x5c headers")
 
     if "key_attestation" in header:
-        claims = _verified_attestation(header["key_attestation"], session_id, "jwt proof header", require_nonce=False)
-        verify_proof_jwt(proof_jwt, session_id, signing_jwks=claims["attested_keys"], nonces=nonces)
-        _register_attested_keys(claims, session_id, pub_keys, ka_exps)
+        attestation = header["key_attestation"]
+        seen = attestations is not None and attestation in attestations.verified
+        claims = _verified_attestation(attestation, session_id, "jwt proof header", True, nonces, attestations)
+        verify_proof_jwt(
+            proof_jwt, session_id, signing_jwks=claims["attested_keys"], nonces=nonces, client_id=client_id
+        )
+        if not seen:
+            _register_attested_keys(claims, session_id, pub_keys, ka_exps, attestations)
         return
+
+    if ka_required:
+        raise InvalidProofError("A key attestation is required for this credential")
+
+    if "x5c" in header:
+        raise InvalidProofError("x5c proofs are not supported")
 
     if "kid" in header:
         try:
@@ -725,33 +878,37 @@ def _collect_jwt_proof(
         except ValueError as e:
             raise InvalidProofError(str(e)) from e
         # The proof must be signed by the DID key, which is then bound.
-        verify_proof_jwt(proof_jwt, session_id, signing_jwks=[holder_jwk], nonces=nonces)
-        pub_keys.append({"jwt": _holder_key(holder_jwk)})
+        verify_proof_jwt(proof_jwt, session_id, signing_jwks=[holder_jwk], nonces=nonces, client_id=client_id)
+        _bind_holder_key(pub_keys, "jwt", holder_jwk, session_id, attestations)
         return
 
-    verify_proof_jwt(proof_jwt, session_id, nonces=nonces)
-    pub_keys.append({"jwt": _holder_key(header["jwk"])})
+    verify_proof_jwt(proof_jwt, session_id, nonces=nonces, client_id=client_id)
+    _bind_holder_key(pub_keys, "jwt", header["jwk"], session_id, attestations)
 
 
 def _collect_typed_proofs(
     proof_type: Any,
     proof_values: List[Any],
-    shape: Optional[str],
     session_id: str,
     pub_keys: List[Dict[str, Any]],
     ka_exps: List[int],
     nonces: Optional[Dict[str, float]],
+    attestations: Optional[_RequestAttestations] = None,
+    ka_required: bool = False,
+    client_id: Optional[str] = None,
 ) -> None:
     """Verifies the proofs of one proof type and collects their holder keys.
 
     Args:
         proof_type: ``jwt`` or ``attestation``.
         proof_values: The proofs of that type.
-        shape: ``"single"`` for the legacy ``proof`` parameter (for logging).
         session_id: Issuance session.
         pub_keys: Holder keys (mutated).
         ka_exps: KA expiry values (mutated).
         nonces: Receives the ``c_nonce`` of every proof.
+        attestations: The request's verified attestations (updated).
+        ka_required: JWT proofs must carry a key attestation.
+        client_id: Expected JWT proof ``iss`` (see :func:`verify_proof_jwt`).
 
     Raises:
         InvalidProofError: If a proof is invalid or of an unsupported type.
@@ -759,14 +916,47 @@ def _collect_typed_proofs(
     match proof_type:
         case "jwt":
             for proof_jwt in proof_values:
-                _collect_jwt_proof(proof_jwt, session_id, pub_keys, ka_exps, nonces)
+                _collect_jwt_proof(
+                    proof_jwt, session_id, pub_keys, ka_exps, nonces, attestations, ka_required, client_id
+                )
         case "attestation":
-            label = "single attestation proof" if shape == "single" else "attestation proof"
             for attestation in proof_values:
-                claims = _verified_attestation(attestation, session_id, label, True, nonces)
-                _register_attested_keys(claims, session_id, pub_keys, ka_exps)
+                seen = attestations is not None and attestation in attestations.verified
+                claims = _verified_attestation(attestation, session_id, "attestation proof", True, nonces, attestations)
+                if not seen:
+                    _register_attested_keys(claims, session_id, pub_keys, ka_exps, attestations)
         case _:
             raise InvalidProofError("Unsupported proof type")
+
+
+def _attestations_in(credential_request: Dict[str, Any]) -> set:
+    """Lists the distinct key attestations a credential request carries.
+
+    Only reads the proofs (attestation proofs and ``key_attestation`` headers
+    of JWT proofs); nothing is verified here.
+
+    Args:
+        credential_request: Validated credential request.
+
+    Returns:
+        The key attestation JWTs.
+    """
+    proofs = credential_request.get("proofs")
+    if not isinstance(proofs, dict):
+        return set()
+    found = set()
+    for value in proofs.get("attestation") or []:
+        if isinstance(value, str):
+            found.add(value)
+    for value in proofs.get("jwt") or []:
+        try:
+            # Only looks for the header; the proof is verified later.
+            attestation = jwt.get_unverified_header(value).get("key_attestation")  # NOSONAR
+        except (jwt.DecodeError, TypeError, AttributeError):
+            continue
+        if isinstance(attestation, str):
+            found.add(attestation)
+    return found
 
 
 def _collect_proof_keys(
@@ -775,12 +965,15 @@ def _collect_proof_keys(
     pub_keys: List[Dict[str, Any]],
     ka_exps: List[int],
     nonces: Optional[Dict[str, float]] = None,
+    client_id: Optional[str] = None,
 ) -> None:
-    """Verifies the request's proof(s) and collects the proven holder keys.
+    """Verifies the request's proofs and collects the proven holder keys.
 
     The number of proofs is checked against :func:`max_proofs` first, before
     any proof is decoded, any signature checked or any trust / status
-    service called.
+    service called. A proof type the configuration does not list in
+    ``proof_types_supported`` is rejected, and so is a JWT proof without a
+    key attestation when ``key_attestations_required`` is set for ``jwt``.
 
     Args:
         credential_request: Validated credential request.
@@ -788,25 +981,38 @@ def _collect_proof_keys(
         pub_keys: Holder keys (mutated).
         ka_exps: KA expiry values (mutated).
         nonces: Receives the ``c_nonce`` of every proof.
+        client_id: Expected JWT proof ``iss`` (see :func:`verify_proof_jwt`).
 
     Raises:
         TooManyProofsError: If the request has more proofs than allowed.
         InvalidProofError: If any proof is invalid or of an unsupported type.
     """
-    allowed = max_proofs(credential_request["credential_configuration_id"])
+    configuration_id = credential_request["credential_configuration_id"]
+    allowed = max_proofs(configuration_id)
     if _proof_count(credential_request) > allowed:
         raise TooManyProofsError(f"At most {allowed} proof(s) per request")
 
-    proof = credential_request.get("proof")
+    supported = _proof_types_supported(configuration_id)
+    ka_required = supported is not None and "key_attestations_required" in (supported.get("jwt") or {})
+    attestations = _RequestAttestations(batch_status=len(_attestations_in(credential_request)) > 1)
 
-    if proof is not None and "proofs" not in credential_request:
-        proof_type = proof.get("proof_type")
-        _collect_typed_proofs(proof_type, [proof.get(proof_type)], "single", session_id, pub_keys, ka_exps, nonces)
-    else:
-        for proof_type, proof_values in (credential_request.get("proofs") or {}).items():
-            if not isinstance(proof_values, list) or not proof_values:
-                raise InvalidProofError(f"proofs.{safe(proof_type, 30)} must be a non-empty list")
-            _collect_typed_proofs(proof_type, proof_values, None, session_id, pub_keys, ka_exps, nonces)
+    for proof_type, proof_values in (credential_request.get("proofs") or {}).items():
+        if supported is not None and proof_type not in supported:
+            raise InvalidProofError(f"Proof type {safe(proof_type, 30)} is not supported for this credential")
+        if not isinstance(proof_values, list) or not proof_values:
+            raise InvalidProofError(f"proofs.{safe(proof_type, 30)} must be a non-empty list")
+        _collect_typed_proofs(
+            proof_type, proof_values, session_id, pub_keys, ka_exps, nonces, attestations, ka_required, client_id
+        )
+
+    if attestations.batch_status and attestations.verified:
+        try:
+            check_attestation_statuses(
+                [_key_storage_status_list(claims) for claims in attestations.verified.values()]
+            )
+        except KeyAttestationStatusError as e:
+            logger.warning(f", Session ID: {session_id}, Key attestation rejected: {safe(e)}")
+            raise InvalidProofError(str(e)) from e
 
     # TS3 2.2.2.1: a key attestation may attest more keys than the batch size.
     batch_size = get_batch_size(credential_request["credential_configuration_id"])
@@ -818,7 +1024,10 @@ def _collect_proof_keys(
 
 
 def _prove_holder_keys(
-    credential_request: Dict[str, Any], session_id: str, holder_keys: Optional[ProvenKeys]
+    credential_request: Dict[str, Any],
+    session_id: str,
+    holder_keys: Optional[ProvenKeys],
+    client_id: Optional[str] = None,
 ) -> ProvenKeys:
     """Returns the holder keys of a request, verifying its proofs if needed.
 
@@ -827,6 +1036,7 @@ def _prove_holder_keys(
         session_id: Issuance session.
         holder_keys: Keys proven by an earlier request (deferred issuance),
             reused as they are when ``verified``; otherwise filled in.
+        client_id: Expected JWT proof ``iss`` (see :func:`verify_proof_jwt`).
 
     Returns:
         The proven keys.
@@ -843,7 +1053,7 @@ def _prove_holder_keys(
     nonces: Dict[str, float] = {}
     pub_keys: List[Dict[str, Any]] = []
     ka_exps: List[int] = []
-    _collect_proof_keys(credential_request, session_id, pub_keys, ka_exps, nonces)
+    _collect_proof_keys(credential_request, session_id, pub_keys, ka_exps, nonces, client_id)
     if not pub_keys:
         raise InvalidProofError("No valid proof")
     _consume_nonces(nonces, session_id)
@@ -856,6 +1066,7 @@ def generate_credentials(
     session_id: str,
     wia_client_status: Optional[Dict[str, Any]] = None,
     holder_keys: Optional[ProvenKeys] = None,
+    client_id: Optional[str] = None,
 ) -> Any:
     """Issues the credential(s) for a validated credential request.
 
@@ -873,6 +1084,7 @@ def generate_credentials(
         holder_keys: Filled in with the proven keys, so that a deferred
             request can reuse them; when already ``verified`` (the deferred
             request itself) the proofs are not verified again.
+        client_id: Expected JWT proof ``iss`` (see :func:`verify_proof_jwt`).
 
     Returns:
         ``{"credentials": [...]}`` or an error dict: ``invalid_proof`` when a
@@ -885,7 +1097,7 @@ def generate_credentials(
     configuration_id = credential_request["credential_configuration_id"]
 
     try:
-        proven = _prove_holder_keys(credential_request, session_id, holder_keys)
+        proven = _prove_holder_keys(credential_request, session_id, holder_keys, client_id)
     except TooManyProofsError as e:
         logger.warning(f", Session ID: {session_id}, Credential request rejected: {safe(e)}")
         return {"error": "invalid_credential_request", "error_description": str(e)}
@@ -950,7 +1162,7 @@ def decrypt_jwe_credential_request(jwt_token: str) -> Dict[str, Any]:
         raise ValueError("Invalid JWE format - expected 5 parts")
 
     try:
-        private_key = jwk.JWK.from_pem(CONFIGURATION["keys"]["credential_encryption_key"])
+        private_key = jwk_from_pem(CONFIGURATION["keys"]["credential_encryption_key"])
         jwe_token = jwe.JWE()
         jwe_token.deserialize(jwt_token)
         jwe_token.decrypt(private_key)
@@ -1045,5 +1257,5 @@ def create_c_nonce() -> str:
         "source_endpoint": f"{service_url}/nonce",
         "aud": [f"{service_url}/credential"],
     }
-    nonce_key = jwk.JWK.from_pem(CONFIGURATION["keys"]["nonce_key"])
+    nonce_key = jwk_from_pem(CONFIGURATION["keys"]["nonce_key"])
     return encrypt_jwe(payload, nonce_key, alg="RSA-OAEP", enc="A256GCM", typ="cnonce+jwt")

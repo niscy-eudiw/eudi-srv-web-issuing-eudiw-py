@@ -478,7 +478,7 @@ class TestPresentationReplayAndIdor:
         from app.services import oid4vp as oid4vp_service
 
         responses = [{"transaction_id": f"t{i}", "client_id": "c", "request_uri": "r"} for i in range(4)]
-        with patch_configuration(self.VERIFIER_CONFIG), patch.object(oid4vp_service.requests, "request") as http:
+        with patch_configuration(self.VERIFIER_CONFIG), patch.object(oid4vp_service.HTTP, "request") as http:
             http.return_value.json.side_effect = responses
             first = oid4vp_service.start_presentation({"credentials": []}, "https://b.test/cb")
             second = oid4vp_service.start_presentation({"credentials": []}, "https://b.test/cb")
@@ -657,7 +657,7 @@ class TestSessionFixation:
         from app.services import auth_server
 
         config = {"authorization_server": {"base_url": "https://as.test", "api_key": "as-key"}}
-        with patch_configuration(config), patch.object(auth_server.requests, "request") as http:
+        with patch_configuration(config), patch.object(auth_server.HTTP, "request") as http:
             http.return_value.json.return_value = {"session_id": "s"}
             auth_server.generate_preauth_code("pid", "fe")
         assert http.call_args.kwargs["headers"]["X-Api-Key"] == "as-key"
@@ -682,7 +682,7 @@ class TestCredentialTypeAuthorization:
             authorization_details=[{"type": "openid_credential", "credential_configuration_id": "pid"}],
         )
         with patch_configuration(json.loads(json.dumps(CONFIG))), patch.object(
-            oidc_routes, "verify_introspection", return_value=("s1", None)
+            oidc_routes, "verify_introspection", return_value=("s1", None, None)
         ), patch.object(oidc_routes, "session_manager") as sessions, patch.object(
             oidc_routes, "generate_credentials", return_value={"credentials": [{"credential": "c"}]}
         ) as generate, patch.object(oidc_routes, "vct2id", return_value=None), patch.object(
@@ -695,7 +695,7 @@ class TestCredentialTypeAuthorization:
         return client.post(
             "/credential",
             headers={"Authorization": "Bearer tok"},
-            json={"credential_configuration_id": configuration_id, "proof": {"proof_type": "jwt", "jwt": "x"}},
+            json={"credential_configuration_id": configuration_id, "proofs": {"jwt": ["x"]}},
         )
 
     def test_other_credential_rejected(self, credential_client):
@@ -726,10 +726,22 @@ class TestCredentialTypeAuthorization:
         response = client.post(
             "/credential",
             headers={"Authorization": "Bearer tok"},
-            json={"credential_identifier": "pid", "proof": {"proof_type": "jwt", "jwt": "x"}},
+            json={"credential_identifier": "pid", "proofs": {"jwt": ["x"]}},
         )
         assert response.status_code == 200
         assert generate.call_args.kwargs["credential_request"]["credential_configuration_id"] == "pid"
+
+    @pytest.mark.parametrize(("pre_authorized_code", "client_id"), [(None, "wallet"), ("code", None)])
+    def test_proof_iss_checked_against_the_client_id_unless_pre_authorized(
+        self, credential_client, pre_authorized_code, client_id
+    ):
+        from app.routes import oidc as oidc_routes
+
+        client, generate = credential_client
+        oidc_routes.session_manager.get_session.return_value.pre_authorized_code = pre_authorized_code
+        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None, "wallet")):
+            assert self._request(client, "pid").status_code == 200
+        assert generate.call_args.kwargs["client_id"] == client_id
 
 
 class TestIdpRedirectState:
@@ -1134,7 +1146,7 @@ class TestDpopAtResourceEndpoints:
             yield app.test_client(), generate
 
     def _post(self, client, headers):
-        return client.post("/credential", headers=headers, json={"credential_configuration_id": "pid", "proof": {"proof_type": "jwt", "jwt": "x"}})
+        return client.post("/credential", headers=headers, json={"credential_configuration_id": "pid", "proofs": {"jwt": ["x"]}})
 
     def test_bearer_replay_rejected(self, credential_client):
         client, generate = credential_client
@@ -1187,7 +1199,7 @@ class TestDpopAtResourceEndpoints:
         from app.services import auth_server
 
         with patch_configuration({"authorization_server": {"base_url": "https://as.test", "api_key": "as-key"}}), patch.object(
-            auth_server.requests, "request"
+            auth_server.HTTP, "request"
         ) as http:
             auth_server.introspect("tok")
         assert http.call_args.kwargs["headers"]["X-Api-Key"] == "as-key"
@@ -1696,7 +1708,7 @@ class TestDeferredCredentialRoute:
         app.config.update(TESTING=True, SECRET_KEY="test")
         app.register_blueprint(oidc)
         with patch.object(oidc_routes, "session_manager", manager), patch.object(ci, "session_manager", manager), patch.object(
-            oidc_routes, "verify_introspection", return_value=("s1", None)
+            oidc_routes, "verify_introspection", return_value=("s1", None, None)
         ), patch.object(oidc_routes, "vct2id", return_value=None):
             client = app.test_client()
             headers = {"Authorization": "Bearer t"}
@@ -1734,61 +1746,69 @@ class TestProofCountLimit:
         verify.assert_not_called()
 
 
+@pytest.fixture
+def attestation(issuance):
+    """Builds key attestations signed by a trusted wallet provider (``.key`` / ``.jwk``: the attested key)."""
+    import json as _json
+    import time
+
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from app.core import state
+    from pki_helpers import ca_entry, make_cert, x5c
+
+    ca_key, signer_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    root = make_cert("WP Root", "WP Root", ca_key.public_key(), ca_key, ca=True)
+    signer = make_cert("Wallet Provider", "WP Root", signer_key.public_key(), ca_key, ca=False)
+    attested = ec.generate_private_key(ec.SECP256R1())
+    attested_jwk = _json.loads(pyjwt.algorithms.ECAlgorithm.to_jwk(attested.public_key()))
+
+    def build(typ="key-attestation+jwt", drop=(), age=0, keys=None, nonce="fresh"):
+        from proof_helpers import c_nonce
+
+        now = int(time.time())
+        claims = {
+            "attested_keys": keys if keys is not None else [attested_jwk],
+            "iat": now - age,
+            "exp": now + 3600,
+            "nonce": c_nonce() if nonce == "fresh" else nonce,
+            "key_storage_status": {"exp": now + 3600, "status": {"status_list": {"idx": 1, "uri": "u"}}},
+        }
+        for name in drop:
+            claims.pop(name)
+        # typ None: PyJWT then leaves the header out (it adds "JWT" otherwise).
+        headers = {"x5c": x5c(signer), "typ": typ}
+        return pyjwt.encode(claims, signer_key, algorithm="ES256", headers=headers)
+
+    with patch.dict(state.trusted_CAs, {root.subject: ca_entry(root)}, clear=True), patch.dict(
+        state.trusted_CAs_by_purpose, {}, clear=True
+    ):
+        build.key, build.jwk = attested, attested_jwk
+        yield build
+
+
 class TestKeyAttestationFreshness:
     """Key attestations without iat / exp, of any age or with any typ were accepted."""
-
-    @pytest.fixture
-    def attestation(self, issuance):
-        import json as _json
-        import time
-
-        import jwt as pyjwt
-        from cryptography.hazmat.primitives.asymmetric import ec
-
-        from app.core import state
-        from pki_helpers import ca_entry, make_cert, x5c
-
-        ca_key, signer_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
-        root = make_cert("WP Root", "WP Root", ca_key.public_key(), ca_key, ca=True)
-        signer = make_cert("Wallet Provider", "WP Root", signer_key.public_key(), ca_key, ca=False)
-        attested = ec.generate_private_key(ec.SECP256R1())
-        attested_jwk = _json.loads(pyjwt.algorithms.ECAlgorithm.to_jwk(attested.public_key()))
-
-        def build(typ="key-attestation+jwt", drop=(), age=0):
-            from proof_helpers import c_nonce
-
-            now = int(time.time())
-            claims = {
-                "attested_keys": [attested_jwk],
-                "iat": now - age,
-                "exp": now + 3600,
-                "nonce": c_nonce(),
-                "key_storage_status": {"exp": now + 3600, "status": {"status_list": {"idx": 1, "uri": "u"}}},
-            }
-            for name in drop:
-                claims.pop(name)
-            # typ None: PyJWT then leaves the header out (it adds "JWT" otherwise).
-            headers = {"x5c": x5c(signer), "typ": typ}
-            return pyjwt.encode(claims, signer_key, algorithm="ES256", headers=headers)
-
-        with patch.dict(state.trusted_CAs, {root.subject: ca_entry(root)}, clear=True), patch.dict(
-            state.trusted_CAs_by_purpose, {}, clear=True
-        ):
-            yield build
 
     def _request(self, token):
         return {"credential_configuration_id": PID_CONFIG, "proofs": {"attestation": [token]}}
 
-    @pytest.mark.parametrize("variant", ["fresh", "no_typ"])
-    def test_valid_attestation_accepted(self, attestation, issuance, variant):
+    def test_valid_attestation_accepted(self, attestation, issuance):
         from app.services import credential_issuance as ci
 
-        token = attestation(typ=None) if variant == "no_typ" else attestation()
-        assert "credentials" in ci.generate_credentials(self._request(token), "s1")
+        assert "credentials" in ci.generate_credentials(self._request(attestation()), "s1")
 
     @pytest.mark.parametrize(
         "kwargs",
-        [{"drop": ("iat",)}, {"drop": ("exp",)}, {"age": 25 * 3600}, {"typ": "JWT"}, {"typ": "openid4vci-proof+jwt"}],
+        [
+            {"drop": ("iat",)},
+            {"drop": ("exp",)},
+            {"age": 25 * 3600},
+            {"typ": None},
+            {"typ": "JWT"},
+            {"typ": "openid4vci-proof+jwt"},
+        ],
     )
     def test_invalid_attestation_rejected(self, attestation, issuance, kwargs):
         from app.services import credential_issuance as ci
@@ -1802,6 +1822,120 @@ class TestKeyAttestationFreshness:
         ci.CONFIGURATION["proof_validation"] = {"key_attestation_max_age_seconds": 3600}
         result = ci.generate_credentials(self._request(attestation(age=2 * 3600)), "s1")
         assert result["error"] == "invalid_proof"
+
+
+class TestProofConformance:
+    """OpenID4VCI 1.0 appendices D and F: key attestation nonce in JWT proofs, public attested keys,
+    proof types and key attestations required by the metadata, x5c proofs, proof iss; and a key
+    proven twice was bound to two (linkable) credentials."""
+
+    @staticmethod
+    def _proof(attestation, token, **kwargs):
+        from proof_helpers import proof_jwt
+
+        return proof_jwt(attestation.key, include_jwk=False, header_extra={"key_attestation": token}, **kwargs)[0]
+
+    @staticmethod
+    def _bound_keys(issuance):
+        return [next(iter(proof.values())) for proof in issuance.call_args.args[1]["proofs"]]
+
+    @staticmethod
+    def _metadata(proof_types):
+        from app.services import credential_issuance as ci
+
+        ci.oidc_metadata["credential_configurations_supported"][PID_CONFIG]["proof_types_supported"] = proof_types
+
+    def test_jwt_proof_key_attestation_needs_a_nonce(self, attestation, issuance):
+        from app.services import credential_issuance as ci
+
+        result = ci.generate_credentials(_proofs_request(self._proof(attestation, attestation(nonce=None))), "s1")
+        assert result == {"error": "invalid_proof", "error_description": "Proof has no c_nonce"}
+        result = ci.generate_credentials(_proofs_request(self._proof(attestation, attestation(nonce="forged"))), "s1")
+        assert result["error"] == "invalid_nonce"
+        assert not issuance.called
+        assert "credentials" in ci.generate_credentials(_proofs_request(self._proof(attestation, attestation())), "s1")
+
+    def test_jwt_proof_key_attestation_nonce_is_single_use(self, attestation, issuance):
+        from app.services import credential_issuance as ci
+
+        token = attestation()
+        assert "credentials" in ci.generate_credentials(_proofs_request(self._proof(attestation, token)), "s1")
+        result = ci.generate_credentials(_proofs_request(self._proof(attestation, token)), "s1")
+        assert result["error"] == "invalid_nonce"
+
+    @pytest.mark.parametrize("proof_type", ["jwt", "attestation"])
+    def test_attested_keys_must_be_public(self, attestation, issuance, proof_type):
+        from app.services import credential_issuance as ci
+
+        token = attestation(keys=[{**attestation.jwk, "d": "AAAA"}])
+        proofs = [self._proof(attestation, token)] if proof_type == "jwt" else [token]
+        result = ci.generate_credentials({"credential_configuration_id": PID_CONFIG, "proofs": {proof_type: proofs}}, "s1")
+        assert result == {"error": "invalid_proof", "error_description": "Key attestation attested_keys must be public JWKs"}
+        assert not issuance.called
+
+    def test_key_attestation_required_for_jwt_proofs(self, attestation, issuance):
+        from app.services import credential_issuance as ci
+        from proof_helpers import proof_jwt
+
+        self._metadata({"jwt": {"key_attestations_required": {}}})
+        result = ci.generate_credentials(_proofs_request(proof_jwt()[0]), "s1")
+        assert result == {"error": "invalid_proof", "error_description": "A key attestation is required for this credential"}
+        assert "credentials" in ci.generate_credentials(_proofs_request(self._proof(attestation, attestation())), "s1")
+        self._metadata({"jwt": {}})
+        assert "credentials" in ci.generate_credentials(_proofs_request(proof_jwt()[0]), "s1")
+
+    def test_proof_type_not_advertised_rejected(self, attestation, issuance):
+        from app.services import credential_issuance as ci
+
+        self._metadata({"jwt": {}})
+        with patch.object(ci, "decode_verify_attestation") as verify:
+            result = ci.generate_credentials(
+                {"credential_configuration_id": PID_CONFIG, "proofs": {"attestation": [attestation()]}}, "s1"
+            )
+        assert result["error"] == "invalid_proof" and "attestation is not supported" in result["error_description"]
+        verify.assert_not_called()
+
+    def test_x5c_proof_rejected(self, issuance):
+        from app.services import credential_issuance as ci
+        from proof_helpers import proof_jwt
+
+        token, _ = proof_jwt(include_jwk=False, header_extra={"x5c": ["MIIB"]})
+        result = ci.generate_credentials(_proofs_request(token), "s1")
+        assert result == {"error": "invalid_proof", "error_description": "x5c proofs are not supported"}
+
+    def test_key_proven_twice_bound_once(self, attestation, issuance):
+        from app.services import credential_issuance as ci
+        from proof_helpers import p256_jwk, proof_jwt
+
+        # Two jwk proofs of one key.
+        request = _proofs_request(proof_jwt(attestation.key)[0], proof_jwt(attestation.key)[0])
+        assert "credentials" in ci.generate_credentials(request, "s1")
+        assert self._bound_keys(issuance) == [ci._holder_key(attestation.jwk)]
+        # Two different key attestations attesting the same key.
+        _, other_jwk = p256_jwk()
+        request = _proofs_request(
+            self._proof(attestation, attestation()), self._proof(attestation, attestation(keys=[attestation.jwk, other_jwk]))
+        )
+        assert "credentials" in ci.generate_credentials(request, "s1")
+        assert self._bound_keys(issuance) == [ci._holder_key(attestation.jwk), ci._holder_key(other_jwk)]
+        # A jwk proof of a key that a key attestation of the request also attests.
+        request = _proofs_request(proof_jwt(attestation.key)[0], self._proof(attestation, attestation()))
+        assert "credentials" in ci.generate_credentials(request, "s1")
+        assert self._bound_keys(issuance) == [ci._holder_key(attestation.jwk)]
+
+    @pytest.mark.parametrize(
+        ("iss", "client_id", "accepted"),
+        [(None, "wallet", True), ("wallet", "wallet", True), ("other", "wallet", False), ("other", None, True)],
+    )
+    def test_proof_iss_must_be_the_client_id(self, issuance, iss, client_id, accepted):
+        from app.services import credential_issuance as ci
+        from proof_helpers import proof_jwt
+
+        result = ci.generate_credentials(_proofs_request(proof_jwt(iss=iss)[0]), "s1", client_id=client_id)
+        if accepted:
+            assert "credentials" in result
+        else:
+            assert result == {"error": "invalid_proof", "error_description": "Proof JWT iss is not the client_id"}
 
 
 class TestLogInjection:
@@ -1875,7 +2009,7 @@ class TestLogInjection:
         app.register_blueprint(oidc)
         config = {"admin_api_key": "k" * 40, "logging": {"backend_path": str(log)}}
         with patch_configuration(config), patch.object(oidc_routes, "session_manager", manager), patch.object(
-            oidc_routes, "verify_introspection", return_value=(self.SESSION, None)
+            oidc_routes, "verify_introspection", return_value=(self.SESSION, None, None)
         ):
             yield app.test_client(), manager
 
@@ -2049,7 +2183,7 @@ class TestResponseEncryptionParameters:
         app.register_blueprint(oidc)
         session = _session(credentials_requested=["pid"], scope=None)
         with patch_configuration(json.loads(json.dumps(CONFIG))), patch.object(
-            oidc_routes, "verify_introspection", return_value=("s1", None)
+            oidc_routes, "verify_introspection", return_value=("s1", None, None)
         ), patch.object(oidc_routes, "session_manager") as sessions, patch.object(
             oidc_routes, "generate_credentials", return_value={"credentials": [{"credential": "c"}]}
         ) as generate, patch.object(oidc_routes, "vct2id", return_value=None), patch.object(
@@ -2065,7 +2199,7 @@ class TestResponseEncryptionParameters:
             headers={"Authorization": "Bearer t"},
             json={
                 "credential_configuration_id": "pid",
-                "proof": {"proof_type": "jwt", "jwt": "x"},
+                "proofs": {"jwt": ["x"]},
                 "credential_response_encryption": encryption,
             },
         )

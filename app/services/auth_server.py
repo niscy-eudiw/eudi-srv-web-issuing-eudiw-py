@@ -29,9 +29,12 @@ import requests
 
 from app.core.config import CONFIGURATION
 from app.core.log_utils import safe
-from app.utils.http import DEFAULT_TIMEOUT
+from app.utils.http import DEFAULT_TIMEOUT, new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
 
 _FORM_HEADERS = {"Content-Type": "application/x-www-form-urlencoded"}
 
@@ -78,7 +81,7 @@ def introspect(bearer_token: str) -> requests.Response:
         requests.RequestException: On network errors.
     """
     api_key = CONFIGURATION["authorization_server"].get("api_key")
-    return requests.request(
+    return HTTP.request(
         "POST",
         f"{authorization_server_url()}/introspection",
         headers={**_FORM_HEADERS, "X-Api-Key": str(api_key or "")},
@@ -102,7 +105,7 @@ def generate_preauth_code(scope: str, frontend_id: str) -> Dict[str, Any]:
         requests.RequestException: On network errors.
     """
     api_key = CONFIGURATION["authorization_server"].get("api_key")
-    response = requests.request(
+    response = HTTP.request(
         "POST",
         f"{authorization_server_url()}/preauth_generate",
         headers={**_FORM_HEADERS, "X-Api-Key": str(api_key or "")},
@@ -288,7 +291,7 @@ def check_status_list_revocation(
             (its ``error`` message is included) or returns no ``valid`` flag.
     """
     try:
-        response = requests.post(
+        response = HTTP.post(
             url,
             json={
                 "idx": status_idx,
@@ -314,3 +317,62 @@ def check_status_list_revocation(
     if not isinstance(valid, bool):
         raise StatusCheckError(f"Status validator returned no 'valid' flag: {data}")
     return valid is False
+
+
+def check_status_list_revocations(
+    url: str,
+    entries: List[Dict[str, Any]],
+    timeout: int = 10,
+    validation_context: Optional[str] = None,
+) -> List[bool]:
+    """Checks several WIA / KA status list entries in one validator call.
+
+    Uses the validator's batch mode (``POST /status`` with ``checks``).
+    Results are matched to the entries by their ``index``.
+
+    Args:
+        url: Validator ``/status`` endpoint.
+        entries: ``{"idx", "uri"}`` status list pointers.
+        timeout: Request timeout in seconds.
+        validation_context: Trust validator context for the status list
+            signers; defaults to :func:`status_validation_context`.
+
+    Returns:
+        ``True`` for each revoked entry, in the order of ``entries``.
+
+    Raises:
+        StatusCheckError: If the validator is unreachable, answers an error,
+            or gives no verdict for some entry (each one must be checked).
+    """
+    context = validation_context or status_validation_context()
+    checks = [{"idx": entry["idx"], "uri": entry["uri"], "validation_context": context} for entry in entries]
+    try:
+        response = HTTP.post(
+            url,
+            json={"checks": checks},
+            headers={"accept": "application/json", "Content-Type": "application/json"},
+            timeout=timeout,
+        )
+    except requests.RequestException as e:
+        raise StatusCheckError(f"Status validator unreachable: {e}") from e
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if response.status_code != 200:
+        raise StatusCheckError(f"Status validator HTTP {response.status_code}: {data.get('error', response.text)}")
+
+    verdicts: Dict[int, bool] = {}
+    for item in data.get("results") or []:
+        index = item.get("index") if isinstance(item, dict) else None
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(checks):
+            continue
+        if item.get("error"):
+            raise StatusCheckError(f"Status validator error for {checks[index]['uri']}: {item['error']}")
+        if isinstance(item.get("valid"), bool):
+            verdicts[index] = item["valid"] is False
+    missing = [i for i in range(len(checks)) if i not in verdicts]
+    if missing:
+        raise StatusCheckError(f"Status validator returned no verdict for {len(missing)} of {len(checks)} entries")
+    return [verdicts[i] for i in range(len(checks))]

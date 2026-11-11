@@ -34,3 +34,18 @@ def mock_configuration(monkeypatch):
     config = {"service_url": "https://service.test"}
     set_configuration(monkeypatch, config)
     yield config
+
+
+@pytest.fixture(autouse=True)
+def clear_process_caches():
+    """Parsed keys and trust validator answers are cached per process: start each test empty."""
+    from app.services import credential_issuance, formatters, trust
+
+    def clear():
+        credential_issuance.jwk_from_pem.cache_clear()
+        formatters._load_private_key.cache_clear()
+        trust.clear_trust_cache()
+
+    clear()
+    yield
+    clear()

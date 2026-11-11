@@ -28,8 +28,9 @@
 
 from __future__ import annotations
 
+import copy
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import cbor2
@@ -43,11 +44,16 @@ from pycose.messages import Sign1Message
 from app.core.config import CONFIGURATION
 from app.core.log_utils import safe
 from app.core.errors import CertificateVerificationError
+from app.repositories.status_store import record_issued_statuses
 from app.services.trust import verify_and_decode_sdjwt
 from app.utils.crypto import ec_coordinates
 from app.utils.encoding import b64url_decode_strict
+from app.utils.http import new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
 
 REVOKED = 1
 _HTTP_TIMEOUT = 15
@@ -65,28 +71,97 @@ def _headers() -> Dict[str, str]:
     }
 
 
-def reserve_status_entry(doctype: str, country: str, expiry_date: str) -> Optional[Dict[str, Any]]:
-    """Reserves a status list entry for a credential about to be issued.
+class StatusReservationError(Exception):
+    """Raised when status list entries cannot be reserved for credentials about to be issued."""
+
+
+def reserve_status_entries(doctype: str, country: str, expiry_date: str, count: int) -> List[Dict[str, Any]]:
+    """Reserves status list entries for credentials about to be issued, in one call.
 
     Args:
         doctype: Credential doctype (mdoc) or ``vct`` (SD-JWT).
         country: Issuing country.
         expiry_date: Credential expiry as ``YYYY-MM-DD``.
+        count: Number of entries.
 
     Returns:
-        The service response (``status_list`` / ``identifier_list``
-        pointers), or ``None`` when the service does not answer ``200``.
+        ``count`` entries (``status_list`` / ``identifier_list`` pointers),
+        in the order the service took them.
+
+    Raises:
+        StatusReservationError: If the service is unreachable, does not
+            answer ``200`` or returns another number of entries.
     """
-    response = requests.post(
-        CONFIGURATION["revocation"]["take_url"],
-        headers=_headers(),
-        data=f"doctype={doctype}&country={country}&expiry_date={expiry_date}",
-        timeout=_HTTP_TIMEOUT,
-    )
+    try:
+        response = HTTP.post(
+            CONFIGURATION["revocation"]["take_batch_url"],
+            headers={"X-Api-Key": CONFIGURATION["revocation"]["api_key"]},
+            json={"doctype": doctype, "country": country, "expiry_date": expiry_date, "count": count},
+            timeout=_HTTP_TIMEOUT,
+        )
+    except requests.RequestException as e:
+        raise StatusReservationError(f"Status list service unreachable: {e}") from e
     if response.status_code != 200:
-        logger.warning(f"Status list reservation failed for {safe(doctype, 100)}: HTTP {response.status_code}")
-        return None
-    return response.json()
+        raise StatusReservationError(f"Status list reservation for {doctype} failed: HTTP {response.status_code}")
+    try:
+        items = response.json().get("items")
+    except (ValueError, AttributeError):
+        items = None
+    if not isinstance(items, list) or len(items) != count or not all(isinstance(i, dict) for i in items):
+        raise StatusReservationError(f"Status list reservation for {doctype} returned no {count} entries")
+    return items
+
+
+class StatusEntryBatch:
+    """The status list entries of the credentials of one request.
+
+    The first :meth:`take` reserves the entries of every credential with one
+    call; the next ones hand them out in order, so credential *i* gets entry
+    *i*. The entries handed out are recorded with :meth:`record`, in one
+    database transaction.
+
+    Args:
+        count: Number of credentials in the request.
+    """
+
+    def __init__(self, count: int) -> None:
+        self._remaining = count
+        self._reserved: List[Dict[str, Any]] = []
+        self._parameters: Optional[Tuple[str, str, str]] = None
+        self._issued: List[Tuple[str, Dict[str, Any]]] = []
+
+    def take(self, doctype: str, country: str, expiry_date: str) -> Dict[str, Any]:
+        """Returns the entry of the next credential.
+
+        Args:
+            doctype: Credential doctype (mdoc) or ``vct`` (SD-JWT).
+            country: Issuing country.
+            expiry_date: Credential expiry as ``YYYY-MM-DD``.
+
+        Returns:
+            The entry (``status_list`` / ``identifier_list`` pointers).
+
+        Raises:
+            StatusReservationError: If the entries cannot be reserved.
+        """
+        parameters = (doctype, country, expiry_date)
+        if not self._reserved or parameters != self._parameters:
+            # The credentials of a request share these; another value
+            # reserves the remaining entries separately.
+            self._reserved = reserve_status_entries(doctype, country, expiry_date, max(self._remaining, 1))
+            self._parameters = parameters
+        self._remaining -= 1
+        return self._reserved.pop(0)
+
+    def issued(self, credential_type: str, status: Dict[str, Any]) -> None:
+        """Notes the entry given to an issued credential, for :meth:`record`."""
+        self._issued.append((credential_type, copy.deepcopy(status)))
+
+    def record(self, session_id: Optional[str]) -> None:
+        """Records the entries handed out (best effort, see :func:`record_issued_statuses`)."""
+        if self._issued:
+            record_issued_statuses(session_id, self._issued)
+            self._issued = []
 
 
 def set_token_status(
@@ -116,7 +191,7 @@ def set_token_status(
         return False
 
     try:
-        response = requests.post(
+        response = HTTP.post(
             CONFIGURATION["revocation"]["set_url"],
             data={field: value, "status": status, "uri": uri},
             headers=_headers(),

@@ -50,7 +50,7 @@ class TestSummarizeCredentialRequest:
         assert summary == "config=pid proofs=jwt:2 encrypted_response=True"
 
     def test_single_proof_never_logs_the_proof(self):
-        summary = summarize_credential_request({"credential_identifier": "id", "proof": {"proof_type": "jwt", "jwt": "eyJsecret"}})
+        summary = summarize_credential_request({"credential_identifier": "id", "proofs": {"jwt": ["eyJsecret"]}})
         assert summary == "config=id proofs=jwt:1 encrypted_response=False"
         assert "eyJ" not in summary
 

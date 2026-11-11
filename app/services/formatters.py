@@ -33,6 +33,7 @@ import base64
 import copy
 import datetime
 import logging
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
@@ -48,8 +49,7 @@ from sd_jwt.issuer import SDJWTIssuer
 from app.core.config import CONFIGURATION
 from app.core.constants import IMAGE_ATTRIBUTES
 from app.core.state import session_manager
-from app.repositories.status_store import record_issued_status
-from app.services.revocation_status import reserve_status_entry
+from app.services.revocation_status import StatusEntryBatch
 from app.utils.crypto import ec_coordinates, ec_public_jwk, jwk_curve, private_value_bytes
 from app.utils.dates import date_to_timestamp, format_date
 from app.utils.encoding import b64url_decode, urlsafe_b64encode_nopad
@@ -93,9 +93,13 @@ def load_country_signing_key(country: str) -> ec.EllipticCurvePrivateKey:
         ValueError: If the key cannot be decrypted / parsed.
     """
     entry = _country_key_entry(country)
-    return serialization.load_pem_private_key(
-        entry["private_key"], password=entry["private_key_password"]
-    )
+    return _load_private_key(entry["private_key"], entry["private_key_password"])
+
+
+@lru_cache(maxsize=16)
+def _load_private_key(pem: bytes, password: Any) -> Any:
+    """Parses a configured signing key once (keyed by the PEM and its password)."""
+    return serialization.load_pem_private_key(pem, password=password)
 
 
 def _mdoc_validity(validity_days: int, current_session: Any, session_id: Optional[str]) -> Dict[str, datetime.datetime]:
@@ -138,6 +142,7 @@ def mdocFormatter(
     country: str,
     device_publickey: str,
     session_id: Optional[str],
+    status_entries: Optional[StatusEntryBatch] = None,
 ) -> str:
     """Constructs and signs an mdoc with the country private key.
 
@@ -152,9 +157,15 @@ def mdocFormatter(
         country: Issuing country (selects the signing key).
         device_publickey: Holder device public key (PEM, base64url).
         session_id: Issuance session id, or ``None`` outside an issuance flow.
+        status_entries: Status list entries of the request's credentials;
+            ``None`` reserves (and records) one for this mdoc alone.
 
     Returns:
         The base64url (unpadded) encoded mdoc.
+
+    Raises:
+        StatusReservationError: If revocation is enabled and no status list
+            entry can be reserved.
     """
     current_session = session_manager.get_session(session_id=session_id) if session_id else None
     private_key = load_country_signing_key(country)
@@ -182,17 +193,17 @@ def mdocFormatter(
         country = current_session.country
     revocation_json = None
     if CONFIGURATION["revocation"]["enabled"] and country not in NO_REVOCATION_COUNTRIES:
-        revocation_json = reserve_status_entry(
-            credential_metadata["doctype"], country, format_date(validity["expiry_date"])
+        entries = status_entries or StatusEntryBatch(1)
+        revocation_json = entries.take(credential_metadata["doctype"], country, format_date(validity["expiry_date"]))
+        session_manager.update_key_status_by_key(
+            session_id=session_id,
+            key=device_publickey,
+            key_status=copy.deepcopy(revocation_json),
         )
-        if revocation_json is not None:
-            session_manager.update_key_status_by_key(
-                session_id=session_id,
-                key=device_publickey,
-                key_status=copy.deepcopy(revocation_json),
-            )
-            record_issued_status(session_id, credential_metadata["doctype"], revocation_json)
-            revocation_json["identifier_list"]["id"] = revocation_json["identifier_list"]["id"].encode("utf-8")
+        entries.issued(credential_metadata["doctype"], revocation_json)
+        if status_entries is None:
+            entries.record(session_id)
+        revocation_json["identifier_list"]["id"] = revocation_json["identifier_list"]["id"].encode("utf-8")
 
     mdoci.new(
         doctype=credential_metadata["doctype"],
@@ -347,7 +358,13 @@ def credential_issuer_url(current_session: Any) -> str:
     return frontend_url(frontend_id)
 
 
-def sdjwtFormatter(PID: Dict[str, Any], country: str, scope: Optional[str], session_id: Optional[str]) -> str:
+def sdjwtFormatter(
+    PID: Dict[str, Any],
+    country: str,
+    scope: Optional[str],
+    session_id: Optional[str],
+    status_entries: Optional[StatusEntryBatch] = None,
+) -> str:
     """Constructs an SD-JWT VC signed with the country private key.
 
     Args:
@@ -356,9 +373,15 @@ def sdjwtFormatter(PID: Dict[str, Any], country: str, scope: Optional[str], sess
         country: Issuing country.
         scope: Credential scope (learning credentials get a ``jti``).
         session_id: Issuance session id.
+        status_entries: Status list entries of the request's credentials;
+            ``None`` reserves (and records) one for this credential alone.
 
     Returns:
         The SD-JWT issuance (compact serialization).
+
+    Raises:
+        StatusReservationError: If revocation is enabled and no status list
+            entry can be reserved.
     """
 
     today = datetime.date.today()
@@ -383,13 +406,13 @@ def sdjwtFormatter(PID: Dict[str, Any], country: str, scope: Optional[str], sess
 
     revocation_json = None
     if CONFIGURATION["revocation"]["enabled"]:
-        revocation_json = reserve_status_entry(vct, country, validity)
-        if revocation_json is not None:
-            revocation_json.pop("identifier_list", None)
-            session_manager.update_key_status_by_key(
-                session_id=session_id, key=device_key, key_status=revocation_json
-            )
-            record_issued_status(session_id, vct, revocation_json)
+        entries = status_entries or StatusEntryBatch(1)
+        revocation_json = entries.take(vct, country, validity)
+        revocation_json.pop("identifier_list", None)
+        session_manager.update_key_status_by_key(session_id=session_id, key=device_key, key_status=revocation_json)
+        entries.issued(vct, revocation_json)
+        if status_entries is None:
+            entries.record(session_id)
 
     claims: Dict[Any, Any] = {
         "iss": credential_issuer_url(current_session),

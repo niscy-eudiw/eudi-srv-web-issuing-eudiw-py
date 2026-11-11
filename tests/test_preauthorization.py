@@ -499,7 +499,7 @@ class TestCredentialOfferReq2:
 class TestRequestPreauthToken:
     """Test the request_preauth_token function."""
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_request_preauth_token_success(
         self, mock_requests, mock_session_manager, mock_configuration
     ):
@@ -540,7 +540,7 @@ class TestRequestPreauthToken:
             frontend_id=mock_cfg["frontend"]["default"],
         )
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_request_preauth_token_empty_scope(
         self, mock_requests, mock_session_manager, mock_configuration
     ):
@@ -559,7 +559,7 @@ class TestRequestPreauthToken:
         call_args = mock_requests.call_args
         assert call_args[1]["data"] == {"scope": "", "frontend_id": "default"}
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_request_preauth_token_with_special_chars(
         self, mock_requests, mock_session_manager, mock_configuration
     ):
@@ -804,7 +804,7 @@ class TestEdgeCases:
         assert any("family_name" in line for line in debug_lines)
         assert not any("Secret-Name" in line for line in info_lines + debug_lines)
 
-    @patch("app.services.auth_server.requests.request")
+    @patch("app.services.auth_server.HTTP.request")
     def test_request_preauth_token_returns_all_values(
         self, mock_requests, mock_session_manager, mock_configuration
     ):

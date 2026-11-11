@@ -205,7 +205,7 @@ class TestTrustValidatorFirst:
 
     def test_validator_bad_request_falls_back_to_local(self, pki, trusted_root, caplog):
         """A 400 (e.g. missing useCase) is logged with its description; local CAs decide."""
-        with patch("app.services.trust.requests.post") as post:
+        with patch("app.services.trust.HTTP.post") as post:
             post.return_value.ok = False
             post.return_value.status_code = 400
             post.return_value.json.return_value = {"description": "useCase is required"}
@@ -215,7 +215,7 @@ class TestTrustValidatorFirst:
         assert "useCase is required" in caplog.text
 
     def test_call_trust_validator_http(self, pki):
-        with patch("app.services.trust.requests.post") as post:
+        with patch("app.services.trust.HTTP.post") as post:
             post.return_value.json.return_value = {"trusted": True}
             assert trust.call_trust_validator(VALIDATOR_URL, ["c"], "PID") is True
         post.assert_called_once_with(
@@ -367,25 +367,25 @@ class TestCallTrustValidator:
         return response
 
     def test_use_case_included_when_set(self):
-        with patch("app.services.trust.requests.post", return_value=self._response(body={"trusted": True})) as post:
+        with patch("app.services.trust.HTTP.post", return_value=self._response(body={"trusted": True})) as post:
             assert trust.call_trust_validator(VALIDATOR_URL, ["c"], "Custom", use_case="uc") is True
         assert post.call_args.kwargs["json"] == {"chain": ["c"], "verificationContext": "Custom", "useCase": "uc"}
 
     def test_not_trusted_logs_error(self, caplog):
         body = {"trusted": False, "error": "No trust anchor found"}
-        with patch("app.services.trust.requests.post", return_value=self._response(body=body)):
+        with patch("app.services.trust.HTTP.post", return_value=self._response(body=body)):
             assert trust.call_trust_validator(VALIDATOR_URL, ["c"], "PID") is False
         assert "No trust anchor found" in caplog.text
 
     def test_server_error_raises_and_logs_description(self, caplog):
         body = {"description": "No configuration for verification context"}
-        with patch("app.services.trust.requests.post", return_value=self._response(500, body)):
+        with patch("app.services.trust.HTTP.post", return_value=self._response(500, body)):
             with pytest.raises(requests.HTTPError):
                 trust.call_trust_validator(VALIDATOR_URL, ["c"], "QEAA")
         assert "No configuration for verification context" in caplog.text
 
     def test_unknown_context_warns(self, caplog):
-        with patch("app.services.trust.requests.post", return_value=self._response(body={"trusted": True})):
+        with patch("app.services.trust.HTTP.post", return_value=self._response(body={"trusted": True})):
             trust.call_trust_validator(VALIDATOR_URL, ["c"], "WalletUnitAttestation")
         assert "Unknown trust validator verificationContext" in caplog.text
 

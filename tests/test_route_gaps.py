@@ -101,7 +101,7 @@ class TestVerifyIntrospection:
     def test_opaque_token_has_no_client_status(self, app, config):
         response = _introspection_response(body={"active": True, "username": "s1"})
         with app.app_context(), patch.object(oidc_routes, "introspect", return_value=response):
-            assert oidc_routes.verify_introspection("opaque-token") == ("s1", None)
+            assert oidc_routes.verify_introspection("opaque-token") == ("s1", None, None)
 
     @pytest.fixture
     def as_key(self, config, tmp_path):
@@ -118,7 +118,7 @@ class TestVerifyIntrospection:
         token = jwt.encode({"client_status": {"exp": 1}}, as_key, algorithm="ES256")
         response = _introspection_response(body={"active": True, "username": "s1"})
         with app.app_context(), patch.object(oidc_routes, "introspect", return_value=response):
-            assert oidc_routes.verify_introspection(token) == ("s1", {"exp": 1})
+            assert oidc_routes.verify_introspection(token) == ("s1", {"exp": 1}, None)
 
     @pytest.mark.parametrize("signer", ["unsigned", "other_key"])
     def test_unverified_access_token_claims_are_not_trusted(self, app, config, as_key, signer):
@@ -146,6 +146,10 @@ class TestVerifyCredentialRequest:
             ({"credential_configuration_id": "pid", "proof": {}}, "invalid_proof"),
             ({"credential_configuration_id": "pid", "proof": {"proof_type": "jwt"}}, "invalid_proof"),
             ({"credential_configuration_id": "pid", "proof": {"proof_type": "attestation"}}, "invalid_proof"),
+            # OpenID4VCI 1.0: the draft proof parameter is not recognized, so proofs is missing.
+            ({"credential_configuration_id": "pid", "proof": {"proof_type": "jwt", "jwt": "x"}}, "invalid_proof"),
+            ({"credential_configuration_id": "pid", "proofs": {"attestation": ["a", "b"]}}, "invalid_proof"),
+            ({"credential_configuration_id": "pid", "proofs": {"attestation": "a"}}, "invalid_proof"),
         ],
     )
     def test_invalid(self, app, request_body, error):
@@ -159,8 +163,8 @@ class TestVerifyCredentialRequest:
         "request_body",
         [
             {"credential_identifier": "pid", "proofs": {"jwt": ["x"]}},
-            {"credential_configuration_id": "pid", "proof": {"proof_type": "jwt", "jwt": "x"}},
-            {"credential_configuration_id": "pid", "proof": {"proof_type": "cwt"}},
+            {"credential_configuration_id": "pid", "proofs": {"jwt": ["x"]}},
+            {"credential_configuration_id": "pid", "proofs": {"cwt": ["x"]}},
         ],
     )
     def test_valid(self, app, request_body):
@@ -213,7 +217,7 @@ class TestDeferredAndNotification:
     def test_deferred_unknown_transaction(self, client, config):
         session = MagicMock(transaction_id={})
         tx = str(uuid.uuid4())
-        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None)), patch.object(
+        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None, None)), patch.object(
             oidc_routes.session_manager, "get_session", return_value=session
         ):
             response = client.post("/deferred_credential", json={"transaction_id": tx}, headers={"Authorization": "Bearer t"})
@@ -223,18 +227,18 @@ class TestDeferredAndNotification:
 
     def test_deferred_invalid_stored_request(self, client, config):
         tx = str(uuid.uuid4())
-        session = MagicMock(transaction_id={tx: {"credential_configuration_id": "pid"}})
-        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None)), patch.object(
+        session = MagicMock(transaction_id={tx: {"proofs": {"jwt": ["x"]}}})
+        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None, None)), patch.object(
             oidc_routes.session_manager, "get_session", return_value=session
         ):
             response = client.post("/deferred_credential", json={"transaction_id": tx}, headers={"Authorization": "Bearer t"})
-        assert response.status_code == 400 and response.get_json() == {"error": "invalid_proof"}
+        assert response.status_code == 400 and response.get_json() == {"error": "invalid_credential_request"}
 
     def test_deferred_issuance_error(self, client, config):
         tx = str(uuid.uuid4())
         stored = {"credential_configuration_id": "pid", "proof": {"proof_type": "jwt", "jwt": "x"}}
         session = MagicMock(transaction_id={tx: stored})
-        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None)), patch.object(
+        with patch.object(oidc_routes, "verify_introspection", return_value=("s1", None, None)), patch.object(
             oidc_routes.session_manager, "get_session", return_value=session
         ), patch.object(oidc_routes, "generate_credentials", return_value={"error": "invalid_proof"}):
             response = client.post("/deferred_credential", json={"transaction_id": tx}, headers={"Authorization": "Bearer t"})

@@ -130,9 +130,9 @@ def _is_introspection_success(result: Any) -> bool:
         result: Return value of :func:`verify_introspection`.
 
     Returns:
-        ``True`` for ``(session_id: str, client_status)``.
+        ``True`` for ``(session_id: str, client_status, client_id)``.
     """
-    return isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)
+    return isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], str)
 
 
 def _read_credential_request(invalid_jwt_error: str) -> Dict[str, Any]:
@@ -197,9 +197,10 @@ def verify_introspection(bearer_token: str) -> Any:
         bearer_token: Access token.
 
     Returns:
-        ``(session_id, client_status)`` on success (``client_status`` may be
-        ``None``), otherwise a ``(json_response, status)`` error tuple. A WIA
-        that is revoked or whose status cannot be checked yields ``401``.
+        ``(session_id, client_status, client_id)`` on success
+        (``client_status`` and ``client_id`` may be ``None``), otherwise a
+        ``(json_response, status)`` error tuple. A WIA that is revoked or
+        whose status cannot be checked yields ``401``.
     """
     try:
         response = introspect(bearer_token)
@@ -234,7 +235,8 @@ def verify_introspection(bearer_token: str) -> Any:
         if error := _wia_status_error(client_status, username):
             return error
 
-    return username, client_status
+    client_id = introspection_data.get("client_id")
+    return username, client_status, client_id if isinstance(client_id, str) else None
 
 
 def _access_token_client_status(bearer_token: str) -> Any:
@@ -329,7 +331,8 @@ def verify_credential_request(credential_request: Dict[str, Any], stored: bool =
         credential_request: Credential request body.
         stored: The request was validated before (deferred issuance); its
             ``credential_configuration_id`` may then have been filled in
-            from ``credential_identifier``.
+            from ``credential_identifier``, and its proofs are not checked
+            (the keys they proved are reused).
 
     Returns:
         The request itself when valid.
@@ -337,8 +340,9 @@ def verify_credential_request(credential_request: Dict[str, Any], stored: bool =
     Raises:
         OAuthEndpointError: ``400`` with ``invalid_credential_request`` (no,
             both or misspelled credential identifiers, or a non-string one)
-            or ``invalid_proof`` (missing, malformed or both ``proof`` and
-            ``proofs``; ``proofs`` with other than one proof type).
+            or ``invalid_proof`` (``proofs`` missing, not exactly one proof
+            type, or an ``attestation`` list without exactly one JWT). The
+            pre-1.0 ``proof`` parameter is not recognized and so ignored.
     """
     if "credential_indentifier" in credential_request:
         raise OAuthEndpointError("invalid_credential_request")
@@ -352,22 +356,16 @@ def verify_credential_request(credential_request: Dict[str, Any], stored: bool =
         )
     if not all(isinstance(credential_request[p], str) and credential_request[p] for p in id_parameters):
         raise OAuthEndpointError("invalid_credential_request")
-    if "proof" not in credential_request and "proofs" not in credential_request:
-        raise OAuthEndpointError("invalid_proof")
-    if "proof" in credential_request and "proofs" in credential_request:
-        raise OAuthEndpointError("invalid_proof", description="proof and proofs must not both be present")
-
-    if "proof" in credential_request:
-        proof = credential_request["proof"]
-        if not isinstance(proof, dict):
-            raise OAuthEndpointError("invalid_proof")
-        proof_type = proof.get("proof_type")
-        if proof_type is None or (proof_type in ("attestation", "jwt") and proof_type not in proof):
-            raise OAuthEndpointError("invalid_proof")
-    else:
-        proofs = credential_request["proofs"]
+    if not stored:
+        proofs = credential_request.get("proofs")
+        if proofs is None:
+            raise OAuthEndpointError("invalid_proof", description="proofs is missing")
         if not isinstance(proofs, dict) or len(proofs) != 1:
             raise OAuthEndpointError("invalid_proof", description="proofs must contain exactly one proof type")
+        attestation = proofs.get("attestation")
+        if attestation is not None and (not isinstance(attestation, list) or len(attestation) != 1):
+            # OpenID4VCI 1.0 appendix F: one key attestation, attesting any number of keys.
+            raise OAuthEndpointError("invalid_proof", description="proofs.attestation must contain exactly one JWT")
 
     if "credential_configuration_id" not in credential_request:
         # This issuer's credential identifiers are its configuration ids.
@@ -507,6 +505,7 @@ def _issue(
     session_id: str,
     wia_client_status: Optional[Dict[str, Any]],
     holder_keys: ProvenKeys,
+    client_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Records the WIA status and generates the credential(s).
 
@@ -516,6 +515,7 @@ def _issue(
         wia_client_status: ``client_status`` from the access token.
         holder_keys: Keys proven by the request (filled in), or by the
             request that started a deferred transaction (reused).
+        client_id: Expected JWT proof ``iss``; ``None`` skips the check.
 
     Returns:
         The credential response dict (possibly with ``error``).
@@ -529,6 +529,7 @@ def _issue(
         session_id=session_id,
         wia_client_status=wia_client_status,
         holder_keys=holder_keys,
+        client_id=client_id,
     )
     if not isinstance(response, dict):
         return {"error": "invalid_proof", "error_description": "Unable to read proof"}
@@ -741,7 +742,7 @@ def credential() -> HandlerResult:
     introspection = verify_introspection(bearer_token=bearer_token)
     if not _is_introspection_success(introspection):
         return introspection
-    session_id, wia_client_status = introspection
+    session_id, wia_client_status, client_id = introspection
 
     by_identifier = "credential_configuration_id" not in credential_request
     validated_request = verify_credential_request(credential_request)
@@ -749,8 +750,14 @@ def credential() -> HandlerResult:
     require_authorized_configuration(session_id, validated_request, by_identifier=by_identifier)
     require_valid_response_encryption(validated_request)
 
+    # OpenID4VCI 1.0 appendix F.1: a proof iss is the client_id; with a
+    # pre-authorized code the token request may have been anonymous.
+    current_session = session_manager.get_session(session_id=session_id)
+    if current_session is None or current_session.pre_authorized_code is not None:
+        client_id = None
+
     holder_keys = ProvenKeys()
-    response = _issue(validated_request, session_id, wia_client_status, holder_keys)
+    response = _issue(validated_request, session_id, wia_client_status, holder_keys, client_id)
 
     if response.get("error", "Pending") != "Pending":
         logger.warning(
@@ -815,7 +822,7 @@ def notification() -> HandlerResult:
     introspection = verify_introspection(bearer_token=bearer_token)
     if not _is_introspection_success(introspection):
         return introspection
-    session_id, _ = introspection
+    session_id, _, _ = introspection
 
     notification_request = request.get_json(silent=True)
     if (
@@ -883,7 +890,7 @@ def deferred_credential() -> HandlerResult:
     introspection = verify_introspection(bearer_token=bearer_token)
     if not _is_introspection_success(introspection):
         return introspection
-    session_id, wia_client_status = introspection
+    session_id, wia_client_status, _ = introspection
 
     logger.info(f", Session ID: {session_id}, Deferred Request, Transaction ID: {deferred_transaction_id}")
 

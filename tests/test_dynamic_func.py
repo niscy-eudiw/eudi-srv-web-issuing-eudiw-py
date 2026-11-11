@@ -146,6 +146,7 @@ class TestDynamicFormatter:
                 country="PT",
                 device_publickey=self.MOCK_DEVICE_KEY,
                 session_id=self.MOCK_SESSION_ID,
+                status_entries=None,
             )
             assert result == mock_credential
 
@@ -193,6 +194,7 @@ class TestDynamicFormatter:
                 country="PT",
                 scope=mock_scope,
                 session_id=self.MOCK_SESSION_ID,
+                status_entries=None,
             )
             mock_external_dependencies[
                 "app.services.dynamic_formatter.mdocFormatter"

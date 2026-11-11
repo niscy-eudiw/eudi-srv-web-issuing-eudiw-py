@@ -41,9 +41,12 @@ from urllib.parse import urlencode, urlparse
 import requests
 
 from app.core.config import CONFIGURATION
-from app.utils.http import DEFAULT_TIMEOUT
+from app.utils.http import DEFAULT_TIMEOUT, new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
 
 _PRESENTATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _JSON_HEADERS = {"Content-Type": "application/json"}
@@ -185,10 +188,10 @@ def oid4vp_verifier_requests(
     payload_cross_device = json.dumps(payload)
     payload_same_device = json.dumps({**payload, "wallet_response_redirect_uri_template": response_redirect_uri})
 
-    response_cross = requests.request(
+    response_cross = HTTP.request(
         "POST", url, headers=_JSON_HEADERS, data=payload_cross_device, timeout=DEFAULT_TIMEOUT
     ).json()
-    response_same = requests.request(
+    response_same = HTTP.request(
         "POST", url, headers=_JSON_HEADERS, data=payload_same_device, timeout=DEFAULT_TIMEOUT
     ).json()
     logger.debug(
@@ -330,6 +333,6 @@ def fetch_presentation_result(url: str) -> requests.Response:
     Raises:
         requests.RequestException: On network errors.
     """
-    response = requests.request("GET", url, headers=_JSON_HEADERS, timeout=DEFAULT_TIMEOUT)
+    response = HTTP.request("GET", url, headers=_JSON_HEADERS, timeout=DEFAULT_TIMEOUT)
     logger.debug(f"Verifier presentation result fetched: HTTP {response.status_code}")
     return response

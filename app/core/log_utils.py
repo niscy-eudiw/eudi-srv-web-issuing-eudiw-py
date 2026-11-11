@@ -78,8 +78,6 @@ def summarize_credential_request(credential_request: Any) -> str:
             f"{proof_type}:{len(values) if isinstance(values, list) else 1}"
             for proof_type, values in credential_request["proofs"].items()
         )
-    elif isinstance(credential_request.get("proof"), Mapping):
-        proofs = f"{credential_request['proof'].get('proof_type')}:1"
     else:
         proofs = "none"
     return (

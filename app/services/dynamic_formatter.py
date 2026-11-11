@@ -25,6 +25,7 @@ fills in dates and other issuer-controlled claims, and delegates signing to
 
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -42,6 +43,7 @@ from app.services.attributes import (
 )
 from app.services.countries import issuing_country_code
 from app.services.formatters import mdocFormatter, sdjwtFormatter
+from app.services.revocation_status import StatusEntryBatch
 from app.utils.dates import calculate_age, format_date
 
 #: Scopes for which the UN distinguishing sign of the country is added.
@@ -64,6 +66,8 @@ def dynamic_formatter(
     form_data: Dict[str, Any],
     device_publickey: str,
     session_id: str,
+    status_entries: Optional[StatusEntryBatch] = None,
+    prepared: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Formats and signs one credential from the user's form data.
 
@@ -73,6 +77,10 @@ def dynamic_formatter(
         form_data: Attributes collected for the user.
         device_publickey: Holder device public key (PEM, base64url).
         session_id: Issuance session id.
+        status_entries: Status list entries of the request's credentials
+            (see :class:`StatusEntryBatch`); ``None`` for a single credential.
+        prepared: Memo shared by the credentials of one request: the
+            payload is built from ``form_data`` once and copied for each.
 
     Returns:
         The encoded credential.
@@ -88,7 +96,13 @@ def dynamic_formatter(
         else ""
     )
 
-    data, requested_credential = formatter(dict(form_data), un_distinguishing_sign, scope, format)
+    if prepared is None:
+        data, requested_credential = formatter(dict(form_data), un_distinguishing_sign, scope, format)
+    else:
+        if "payload" not in prepared:
+            prepared["payload"] = formatter(dict(form_data), un_distinguishing_sign, scope, format)
+        # The formatters change the payload in place (e.g. decoded images).
+        data, requested_credential = copy.deepcopy(prepared["payload"])
 
     match format:
         case "mso_mdoc":
@@ -98,6 +112,7 @@ def dynamic_formatter(
                 country=current_session.country,
                 device_publickey=device_publickey,
                 session_id=session_id,
+                status_entries=status_entries,
             )
         case "dc+sd-jwt":
             return sdjwtFormatter(
@@ -109,6 +124,7 @@ def dynamic_formatter(
                 country=current_session.country,
                 scope=scope,
                 session_id=session_id,
+                status_entries=status_entries,
             )
         case _:
             raise ValueError(f"Unsupported credential format: {format}")
@@ -384,6 +400,10 @@ def credentialCreation(
 ) -> Dict[str, Any]:
     """Creates one credential per holder key in the formatter request.
 
+    The credentials are returned in the order of the holder keys. Their
+    payload is built once, and their status list entries are reserved in
+    one call and recorded in one transaction.
+
     Args:
         credential_request: ``{"credential_configuration_id" | "credential_identifier",
             "proofs": [{"jwt" | "attestation": device_key}]}``.
@@ -411,12 +431,25 @@ def credentialCreation(
         return invalid
 
     credential_response: Dict[str, Any] = {"credentials": []}
+    form_data = {**data, "issuing_country": issuing_country_code(country)}
+    status_entries = StatusEntryBatch(len(credential_request["proofs"]))
+    prepared: Dict[str, Any] = {}
     for proof in credential_request["proofs"]:
         device_publickey = proof.get("attestation", proof.get("jwt"))
-        form_data = {**data, "issuing_country": issuing_country_code(country)}
         credential_response["credentials"].append(
-            {"credential": dynamic_formatter(format, scope, form_data, device_publickey, session_id)}
+            {
+                "credential": dynamic_formatter(
+                    format,
+                    scope,
+                    form_data,
+                    device_publickey,
+                    session_id,
+                    status_entries=status_entries,
+                    prepared=prepared,
+                )
+            }
         )
+    status_entries.record(session_id)
     return credential_response
 
 

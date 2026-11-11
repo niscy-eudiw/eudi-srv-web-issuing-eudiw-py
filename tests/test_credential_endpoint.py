@@ -93,19 +93,16 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {
             "credential_configuration_id": "eu.europa.ec.eudi.pid_mdoc",
-            "proof": {
-                "proof_type": "jwt",
-                "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-            },
+            "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
         }
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
         }
 
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         # Execute
         response = client.post(
@@ -132,10 +129,7 @@ class TestCredentialEndpoint:
         jwt_token = "eyJ0eXAiOiJKV1QiLCJhbGc..."
         decrypted_request = {
             "credential_configuration_id": "eu.europa.ec.eudi.pid_jwt_vc_json",
-            "proof": {
-                "proof_type": "jwt",
-                "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-            },
+            "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
             "credential_response_encryption": {
                 "jwk": {
                     "kty": "RSA",
@@ -151,7 +145,7 @@ class TestCredentialEndpoint:
         }
 
         mock_dependencies["decrypt_jwe"].return_value = decrypted_request
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = decrypted_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
@@ -162,7 +156,7 @@ class TestCredentialEndpoint:
             fake_jwe, 200, {"Content-Type": "application/jwt"}
         ) """
 
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         # Execute
         """ response = client.post(
@@ -200,10 +194,7 @@ class TestCredentialEndpoint:
             "/credential",
             json={
                 "credential_configuration_id": "eu.europa.ec.eudi.pid_mdoc",
-                "proof": {
-                    "proof_type": "jwt",
-                    "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-                },
+                "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
             },
         )
 
@@ -244,12 +235,12 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {"format": "jwt_vc_json"}
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
         }
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -279,7 +270,7 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         from app.core.errors import OAuthEndpointError
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].side_effect = OAuthEndpointError("invalid_credential_request")
 
         response = client.post(
@@ -297,10 +288,10 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {"format": "mso_mdoc"}
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {"error": "Pending"}
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -321,10 +312,10 @@ class TestCredentialEndpoint:
             "credential_configuration_id": "eu.europa.ec.eudi.pid_mdoc_deferred"
         }
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {"credential": "test"}
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -341,10 +332,7 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {
             "credential_configuration_id": "eu.europa.ec.eudi.pid_jwt_vc_json",
-            "proof": {
-                "proof_type": "jwt",
-                "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-            },
+            "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
             "credential_response_encryption": {
                 "jwk": {
                     "kty": "RSA",
@@ -364,13 +352,13 @@ class TestCredentialEndpoint:
                 b"encrypted_response", 200, {"Content-Type": "application/jwt"}
             )
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
         }
         mock_dependencies["encrypt_response"].return_value = mock_response
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -386,10 +374,7 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {
             "credential_configuration_id": "eu.europa.ec.eudi.pid_jwt_vc_json",
-            "proof": {
-                "proof_type": "jwt",
-                "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-            },
+            "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
             "credential_response_encryption": {
                 "jwk": {
                     "kty": "RSA",
@@ -409,11 +394,11 @@ class TestCredentialEndpoint:
                 b"encrypted_response", 200, {"Content-Type": "application/jwt"}
             )
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {"error": "Pending"}
         mock_dependencies["encrypt_response"].return_value = mock_response
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -442,13 +427,13 @@ class TestCredentialEndpoint:
                 400,
             )
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
         }
         mock_dependencies["encrypt_response"].return_value = mock_response
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         response = client.post(
             "/credential",
@@ -482,12 +467,12 @@ class TestCredentialEndpoint:
         session_id = "test-session-123"
         credential_request = {"format": "jwt_vc_json"}
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]
         }
-        mock_dependencies["session_manager"].get_session.return_value = {}
+        mock_dependencies["session_manager"].get_session.return_value = Mock(client_status=None, pre_authorized_code=None)
 
         with patch("app.routes.oidc.uuid.uuid4") as mock_uuid:
             mock_uuid.return_value = uuid.UUID("12345678-1234-5678-1234-567812345678")
@@ -516,13 +501,10 @@ class TestIntegrationScenarios:
         session_id = "integration-test-session"
         credential_request = {
             "credential_configuration_id": "eu.europa.ec.eudi.pid_jwt_vc_json",
-            "proof": {
-                "proof_type": "jwt",
-                "jwt": "eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA",
-            },
+            "proofs": {"jwt": ["eyJ0eXAiOiJvcGVuaWQ0dmNpLXByb29mK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4Ijoid1V1UDJPbHdIZWZlRS1ZMTZXajdQSEF6WjBKQVF5ZXZxV01mZDUtS21LWSIsInkiOiJZVy1iOE8zVWszTlVyazlvWnBBVDFsYVBlQWdpTlF3RGNvdFdpd0JGUTZFIn19.eyJhdWQiOiJodHRwczovL3ByZXByb2QuaXNzdWVyLmV1ZGl3LmRldi9vaWRjIiwibm9uY2UiOiJTcUdTMzc0eUFheFpIc254aUs5NWVnIiwiaWF0IjoxNzA0ODg2ODU1fQ.IdmxwbfJIKwcaqvADp6bzV2u-o0UwKIVmo_kQkc1rZHQ9MtBDNbO21NoVr99ZEgumTX8UYNFJcr_R95xfO1NiA"]},
         }
 
-        mock_dependencies["introspection"].return_value = (session_id, None)
+        mock_dependencies["introspection"].return_value = (session_id, None, None)
         mock_dependencies["verify_request"].return_value = credential_request
         mock_dependencies["generate_credentials"].return_value = {
             "credentials": [{"credential": "test_credential"}]

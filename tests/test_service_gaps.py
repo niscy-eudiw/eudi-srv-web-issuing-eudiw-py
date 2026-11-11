@@ -238,13 +238,13 @@ def country_config():
 
 class TestCountryConnectors:
     def test_metadata_falls_back_and_fails(self, country_config):
-        with patch("app.services.countries.requests.get", side_effect=[_response(404), requests.ConnectionError("x")]):
+        with patch("app.services.countries.HTTP.get", side_effect=[_response(404), requests.ConnectionError("x")]):
             with pytest.raises(ValueError, match="No valid OAuth/OIDC metadata"):
                 countries.get_metadata("https://idp.test")
 
     def test_metadata_second_document(self, country_config):
         with patch(
-            "app.services.countries.requests.get",
+            "app.services.countries.HTTP.get",
             side_effect=[_response(200, {"issuer": "x"}), _response(200, {"token_endpoint": "https://idp.test/token"})],
         ) as get:
             assert countries.get_metadata("https://idp.test")["token_endpoint"] == "https://idp.test/token"
@@ -252,7 +252,7 @@ class TestCountryConnectors:
 
     def test_token_exchange_basic_auth(self, country_config):
         with patch("app.services.countries.get_metadata", return_value={"token_endpoint": "https://idp.test/token"}), patch(
-            "app.services.countries.requests.post", return_value=_response(200, {"access_token": "at"})
+            "app.services.countries.HTTP.post", return_value=_response(200, {"access_token": "at"})
         ) as post:
             assert countries.exchange_authorization_code("XX", "code") == "at"
         headers = post.call_args.kwargs["headers"]
@@ -263,7 +263,7 @@ class TestCountryConnectors:
     def test_preformatted_basic_secret(self, country_config):
         country_config["countries"]["XX"]["auth"]["client_secret"] = "Basic abc"
         with patch("app.services.countries.get_metadata", return_value={"token_endpoint": "t"}), patch(
-            "app.services.countries.requests.post", return_value=_response(200, {"access_token": "at"})
+            "app.services.countries.HTTP.post", return_value=_response(200, {"access_token": "at"})
         ) as post:
             countries.exchange_authorization_code("XX", "code")
         assert post.call_args.kwargs["headers"]["Authorization"] == "Basic abc"
@@ -281,14 +281,14 @@ class TestCountryConnectors:
     @pytest.mark.parametrize("response", [_response(500), _response(200, {})])
     def test_token_exchange_failures(self, country_config, response):
         with patch("app.services.countries.get_metadata", return_value={"token_endpoint": "t"}), patch(
-            "app.services.countries.requests.post", return_value=response
+            "app.services.countries.HTTP.post", return_value=response
         ):
             with pytest.raises(CountryConnectorError):
                 countries.exchange_authorization_code("XX", "code")
 
     def test_openid_ee_uses_query_token_and_modifiers(self, country_config):
         with patch("app.services.countries.get_metadata", return_value={"userinfo_endpoint": "https://ee.test/userinfo"}), patch(
-            "app.services.countries.requests.get", return_value=_response(text='{"surname": "Tamm", "given_name": "Mari"}')
+            "app.services.countries.HTTP.get", return_value=_response(text='{"surname": "Tamm", "given_name": "Mari"}')
         ) as get, patch.object(countries.session_manager, "update_user_data") as store:
             data = countries.collect_user_data("EE", "s1", "at")
 
@@ -300,7 +300,7 @@ class TestCountryConnectors:
 
     def test_openid_failure(self, country_config):
         with patch("app.services.countries.get_metadata", return_value={"userinfo_endpoint": "u"}), patch(
-            "app.services.countries.requests.get", return_value=_response(text="not json")
+            "app.services.countries.HTTP.get", return_value=_response(text="not json")
         ):
             with pytest.raises(CountryConnectorError, match="openid connection failed"):
                 countries.collect_user_data("EE", "s1", "at")
@@ -342,15 +342,16 @@ class TestEncoding:
 class TestRevocationStatusClient:
     @pytest.fixture
     def config(self):
-        with patch_configuration({"revocation": {"enabled": False, "api_key": "k", "take_url": "t", "set_url": "s"}}):
+        with patch_configuration({"revocation": {"enabled": False, "api_key": "k", "take_batch_url": "t", "set_url": "s"}}):
             yield
 
-    def test_reservation_failure_returns_none(self, config):
-        with patch("app.services.revocation_status.requests.post", return_value=_response(503)):
-            assert revocation_status.reserve_status_entry("doctype", "FC", "2030-01-01") is None
+    def test_reservation_failure_raises(self, config):
+        with patch("app.services.revocation_status.HTTP.post", return_value=_response(503)):
+            with pytest.raises(revocation_status.StatusReservationError, match="HTTP 503"):
+                revocation_status.reserve_status_entries("doctype", "FC", "2030-01-01", 2)
 
     def test_set_skipped_when_disabled(self, config):
-        with patch("app.services.revocation_status.requests.post") as post:
+        with patch("app.services.revocation_status.HTTP.post") as post:
             assert revocation_status.set_token_status("idx", 1, "uri") is False
         post.assert_not_called()
 

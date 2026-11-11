@@ -38,9 +38,12 @@ import requests
 from app.core.config import CONFIGURATION
 from app.core.log_utils import safe
 from app.core.state import session_manager
-from app.utils.http import DEFAULT_TIMEOUT
+from app.utils.http import DEFAULT_TIMEOUT, new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
 
 FORM_COUNTRIES = ("FC", "AV", "AV2")
 _METADATA_TIMEOUT = 5
@@ -123,7 +126,7 @@ def fetch_well_known(base_url: str, document: str) -> Dict[str, Any]:
     Raises:
         requests.RequestException: On network errors.
     """
-    return requests.get(f"{base_url}/.well-known/{document}", timeout=DEFAULT_TIMEOUT).json()
+    return HTTP.get(f"{base_url}/.well-known/{document}", timeout=DEFAULT_TIMEOUT).json()
 
 
 def get_metadata(base_url: str) -> Dict[str, Any]:
@@ -143,7 +146,7 @@ def get_metadata(base_url: str) -> Dict[str, Any]:
     for document in ("oauth-authorization-server", "openid-configuration"):
         url = f"{base_url}/.well-known/{document}"
         try:
-            res = requests.get(url, timeout=_METADATA_TIMEOUT)
+            res = HTTP.get(url, timeout=_METADATA_TIMEOUT)
             if res.status_code == 200:
                 data = res.json()
                 if "token_endpoint" in data:
@@ -247,7 +250,7 @@ def exchange_authorization_code(country: str, code: str) -> str:
     params = {"grant_type": "authorization_code", "code": code, "redirect_uri": auth["redirect_uri"]}
 
     try:
-        response = requests.post(token_endpoint, data=params, headers=headers, timeout=DEFAULT_TIMEOUT)
+        response = HTTP.post(token_endpoint, data=params, headers=headers, timeout=DEFAULT_TIMEOUT)
         response.raise_for_status()
         access_token = response.json().get("access_token")
     except requests.exceptions.RequestException as e:
@@ -307,7 +310,7 @@ def _collect_oauth(country: str, access_token: str) -> Dict[str, Any]:
     """
     metadata = fetch_well_known(country_config(country)["auth"]["base_url"], "oauth-authorization-server")
     try:
-        response = requests.get(
+        response = HTTP.get(
             metadata["userinfo_endpoint"],
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=DEFAULT_TIMEOUT,
@@ -358,7 +361,7 @@ def _collect_openid(country: str, access_token: str) -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {access_token}"
 
     try:
-        data = json.loads(requests.get(url, headers=headers, timeout=DEFAULT_TIMEOUT).text)
+        data = json.loads(HTTP.get(url, headers=headers, timeout=DEFAULT_TIMEOUT).text)
     except Exception as e:
         raise CountryConnectorError("openid connection failed") from e
 

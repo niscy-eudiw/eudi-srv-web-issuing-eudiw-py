@@ -39,6 +39,7 @@ class FakeStatusDB:
         self.entries = []  # issued_status_entry rows (dicts named like the columns)
         self.ddl = []
         self.commits = 0
+        self.executemany_calls = 0
         self.closed = False
         self._next_ka_id = 1
 
@@ -103,6 +104,11 @@ class FakeCursor:
 
     def fetchall(self):
         return list(self._rows)
+
+    def executemany(self, sql, params_seq):
+        self.db.executemany_calls += 1
+        for params in params_seq:
+            self.execute(sql, params)
 
     def execute(self, sql, params=()):
         statement = " ".join(sql.split())

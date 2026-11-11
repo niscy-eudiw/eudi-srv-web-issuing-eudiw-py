@@ -58,7 +58,9 @@ Attributes:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -76,8 +78,18 @@ from app.core.errors import CertificateVerificationError
 from app.core.state import trusted_CAs, trusted_CAs_by_purpose
 from app.utils.crypto import certificate_validity
 from app.utils.encoding import b64_decode_x5c, b64url_decode
+from app.utils.http import new_session
 
 logger = logging.getLogger(__name__)
+
+# Outgoing calls reuse kept-alive connections.
+HTTP = new_session()
+
+#: Trust validator answers that accepted a chain: (url, context, use case,
+#: chain digest) -> expiry (epoch seconds). Rejections and errors are never
+#: cached; status lists are always checked separately.
+_trusted_chains: Dict[Tuple[str, str, Optional[str], str], float] = {}
+_trusted_chains_lock = threading.Lock()
 
 #: Key types PyJWT can verify signatures with.
 SUPPORTED_PUBLIC_KEY_TYPES = (
@@ -401,11 +413,17 @@ def call_trust_validator(
     if verification_context not in VERIFICATION_CONTEXTS:
         logger.warning(f"Unknown trust validator verificationContext: {verification_context}")
 
+    cache_ttl = int(_validator_config().get("cache_ttl", 300))
+    cache_key = (url, verification_context, use_case, hashlib.sha256("\n".join(chain).encode()).hexdigest())
+    if cache_ttl > 0 and _cached_trusted(cache_key):
+        logger.debug(f"Trust validator answer reused from cache ({verification_context})")
+        return True
+
     query: Dict[str, Any] = {"chain": chain, "verificationContext": verification_context}
     if use_case:
         query["useCase"] = use_case
 
-    response = requests.post(
+    response = HTTP.post(
         url,
         json=query,
         headers={"accept": "application/json", "Content-Type": "application/json"},
@@ -423,7 +441,51 @@ def call_trust_validator(
     trusted = bool(body.get("trusted", False))
     if not trusted:
         logger.info(f"Trust validator: chain not trusted ({verification_context}): {safe(body.get('error'))}")
+    elif cache_ttl > 0:
+        _remember_trusted(cache_key, chain, cache_ttl)
     return trusted
+
+
+def clear_trust_cache() -> None:
+    """Forgets every cached trust validator answer."""
+    with _trusted_chains_lock:
+        _trusted_chains.clear()
+
+
+def _cached_trusted(key: Tuple[str, str, Optional[str], str]) -> bool:
+    """Tells whether a trusted answer for ``key`` is cached and still valid."""
+    with _trusted_chains_lock:
+        expiry = _trusted_chains.get(key)
+        if expiry is None:
+            return False
+        if time.time() >= expiry:
+            del _trusted_chains[key]
+            return False
+        return True
+
+
+def _remember_trusted(key: Tuple[str, str, Optional[str], str], chain: List[str], ttl: int) -> None:
+    """Caches a trusted answer for ``ttl`` seconds, never past the leaf's expiry.
+
+    A chain whose leaf cannot be read is not cached.
+
+    Args:
+        key: Cache key.
+        chain: Certificate chain (base64 DER entries, leaf first).
+        ttl: Seconds the answer may be reused.
+    """
+    try:
+        leaf = x509.load_der_x509_certificate(b64_decode_x5c(chain[0]))
+    except (ValueError, IndexError):
+        return
+    expiry = min(time.time() + ttl, certificate_validity(leaf)[1].timestamp())
+    if expiry <= time.time():
+        return
+    max_size = int(_validator_config().get("cache_max_size", 256))
+    with _trusted_chains_lock:
+        if key not in _trusted_chains and len(_trusted_chains) >= max_size:
+            del _trusted_chains[min(_trusted_chains, key=_trusted_chains.__getitem__)]
+        _trusted_chains[key] = expiry
 
 
 def _trusted_by_validator(
@@ -608,7 +670,7 @@ def verify_jwt_with_x5c(
         purpose: Selects the local trust anchors (:func:`trust_store`).
         max_age_seconds: When set, ``iat`` is required and may be at most
             this old (and not in the future).
-        expected_typ: When set, the ``typ`` header must equal it if present.
+        expected_typ: When set, the ``typ`` header must be present and equal it.
 
     Returns:
         The decoded claims.
@@ -638,7 +700,7 @@ def verify_jwt_with_x5c(
     claims = decoded["payload"]
     if expected_typ is not None:
         typ = decoded["header"].get("typ")
-        if typ is not None and typ != expected_typ:
+        if typ != expected_typ:
             raise ValueError(f"JWT typ must be {expected_typ}")
     if max_age_seconds is not None:
         iat = claims["iat"]

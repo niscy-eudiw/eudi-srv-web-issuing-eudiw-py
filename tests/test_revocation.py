@@ -432,8 +432,10 @@ def _issue_mdoc_with_status(signing_key, cert_der_path, status_idx):
     }
     session = Mock(country="FC", is_batch_credential=False, max_credential_exp=None)
     with patch("app.services.formatters.CONFIGURATION", config), patch(
-        "app.services.formatters.reserve_status_entry", return_value=reservation
-    ), patch("app.services.formatters.session_manager") as sessions:
+        "app.services.revocation_status.reserve_status_entries", return_value=[reservation]
+    ), patch("app.services.revocation_status.record_issued_statuses"), patch(
+        "app.services.formatters.session_manager"
+    ) as sessions:
         sessions.get_session.return_value = session
         encoded = mdocFormatter(
             {"eu.europa.ec.eudi.pid.1": {"family_name": "Doe"}},
@@ -658,7 +660,7 @@ class TestOid4vpCall:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -722,7 +724,7 @@ class TestOid4vpCall:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -761,7 +763,7 @@ class TestOid4vpCall:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ) as mock_revoc_req, patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ) as mock_revoc_req, patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -804,7 +806,7 @@ class TestOid4vpCall:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -857,7 +859,7 @@ class TestOid4vpCall:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -890,7 +892,7 @@ class TestOid4vpCall:
         }
 
         with patch("app.routes.revocation.revocation_requests", mock_revoc_req), patch(
-            "app.services.revocation_status.requests.post"
+            "app.services.revocation_status.HTTP.post"
         ) as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
@@ -916,7 +918,7 @@ class TestEdgeCases:
 
     def test_empty_vp_token_list(self, client, mock_config):
         """Test handling of empty vp_token list."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect, patch(
             "app.routes.revocation.generate_unique_id"
@@ -947,7 +949,7 @@ class TestEdgeCases:
 
     def test_status_without_uri_parsing(self, client, mock_config):
         """A status list URI too short to parse is kept for revocation but not displayed."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.routes.revocation.get_status_sdjwt"
         ) as mock_status_sdjwt, patch(
             "app.routes.revocation.post_redirect_with_payload"
@@ -986,7 +988,7 @@ class TestEdgeCases:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
 
@@ -1025,7 +1027,7 @@ class TestEdgeCases:
                     "expires": datetime.now() + timedelta(minutes=10),
                 }
             },
-        ), patch("app.services.revocation_status.requests.post") as mock_post, patch(
+        ), patch("app.services.revocation_status.HTTP.post") as mock_post, patch(
             "app.routes.revocation.post_redirect_with_payload"
         ) as mock_redirect:
             # no need to patch revocation_api_key separately
@@ -1056,7 +1058,7 @@ class TestEdgeCases:
         self, client, mock_config, mock_oidc_metadata
     ):
         """Test QR code generation process."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.utils.qr.segno.make"
         ) as mock_qr, patch(
             "app.routes.revocation.post_redirect_with_payload"
@@ -1108,7 +1110,7 @@ class TestDataStructures:
         self, client, mock_config, mock_oidc_metadata
     ):
         """Test DCQL query structure for SD-JWT credentials."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.utils.qr.segno.make"
         ), patch("app.routes.revocation.post_redirect_with_payload"):
 
@@ -1144,7 +1146,7 @@ class TestDataStructures:
         self, client, mock_config, mock_oidc_metadata
     ):
         """Test DCQL query structure for mDoc credentials."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.utils.qr.segno.make"
         ), patch("app.routes.revocation.post_redirect_with_payload"):
 
@@ -1172,7 +1174,7 @@ class TestDataStructures:
 
     def test_display_list_parsing(self, client, mock_config):
         """Status list URIs are parsed into the doctype / list identifier display list."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.routes.revocation.get_status_sdjwt"
         ) as mock_status, patch(
             "app.routes.revocation.post_redirect_with_payload"
@@ -1204,7 +1206,7 @@ class TestDataStructures:
         self, client, mock_config, mock_oidc_metadata
     ):
         """Test POST request to oid4vp_call with mDoc credential."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.utils.qr.segno.make"
         ) as mock_qr, patch(
             "app.routes.revocation.post_redirect_with_payload"
@@ -1241,7 +1243,7 @@ class TestDataStructures:
         self, client, mock_config, mock_oidc_metadata
     ):
         """Test POST request to oid4vp_call with multiple credentials."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.utils.qr.segno.make"
         ) as mock_qr, patch(
             "app.routes.revocation.post_redirect_with_payload"
@@ -1293,7 +1295,7 @@ class TestOid4vpGet:
     def test_oid4vp_get_api_error(self, client, mock_config):
         """A verifier error is reported as 400 with its status code."""
         _set_session(client, session_id="session_abc123")
-        with patch("app.services.oid4vp.requests.request") as mock_request:
+        with patch("app.services.oid4vp.HTTP.request") as mock_request:
             mock_request.return_value = Mock(status_code=500)
 
             response = client.get("/revocation/getoid4vp?presentation_id=valid_id")
@@ -1305,7 +1307,7 @@ class TestOid4vpGet:
     def test_oid4vp_get_same_device_uses_stored_transaction(self, client, mock_config):
         """The same-device flow fetches the result of the transaction stored by oid4vp_call."""
         _set_session(client, session_id="session_abc123", oid4vp_transaction_id="tx_same")
-        with patch("app.services.oid4vp.requests.request") as mock_request:
+        with patch("app.services.oid4vp.HTTP.request") as mock_request:
             mock_request.return_value = Mock(status_code=500)
 
             client.get("/revocation/getoid4vp?response_code=rc123&session_id=session_abc123")
@@ -1315,7 +1317,7 @@ class TestOid4vpGet:
 
     def test_oid4vp_get_mixed_credentials(self, client, mock_config):
         """SD-JWT and mdoc presentations are both turned into revocation entries."""
-        with patch("app.services.oid4vp.requests.request") as mock_request, patch(
+        with patch("app.services.oid4vp.HTTP.request") as mock_request, patch(
             "app.routes.revocation.get_status_sdjwt"
         ) as mock_status_sdjwt, patch(
             "app.routes.revocation.get_status_mdoc"
@@ -1371,7 +1373,7 @@ class TestRevokeBatch:
                 }
             },
         ), patch("app.routes.revocation.batch_status_entries", return_value=siblings) as lookup, patch(
-            "app.services.revocation_status.requests.post"
+            "app.services.revocation_status.HTTP.post"
         ) as mock_post, patch("app.routes.revocation.post_redirect_with_payload", return_value="ok"):
             mock_post.return_value.status_code = 200
             _set_session(client, revocation_id=revocation_id)
@@ -1396,7 +1398,7 @@ class TestRevokeBatch:
                 }
             },
         ), patch("app.routes.revocation.batch_status_entries", return_value=[]), patch(
-            "app.services.revocation_status.requests.post"
+            "app.services.revocation_status.HTTP.post"
         ) as mock_post, patch("app.routes.revocation.post_redirect_with_payload", return_value="ok"):
             mock_post.return_value.status_code = 200
             _set_session(client, revocation_id=revocation_id)

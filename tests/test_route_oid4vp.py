@@ -58,7 +58,7 @@ def mock_session_data():
 class TestOid4vpRouteSuccess:
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch("app.routes.oid4vp.session_manager.update_oid4vp_presentation")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch_configuration({  # Mock configuration (all modules)
         "service_url": "https://service.com/",
         "dynamic_presentation_url": "https://example.com/",
@@ -157,7 +157,7 @@ class TestOid4vpRouteSessionError:
 
 
 class TestOid4vpRouteRequestError:
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch_configuration({
         "service_url": "https://service.com/",
@@ -198,7 +198,7 @@ class TestOid4vpRouteRequestError:
 class TestGetPidOid4vp:
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch("app.routes.oid4vp.session_manager.update_country")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch("app.routes.oid4vp.validate_vp_token")
     @patch("app.routes.oid4vp.cbor2elems")
     @patch("app.routes.oid4vp.post_redirect_with_payload")
@@ -271,7 +271,7 @@ class TestGetPidOid4vp:
         assert resp.status_code == 500
 
     @patch("app.routes.oid4vp.session_manager.get_session")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     def test_invalid_presentation_id(
         self, mock_requests, mock_get_session, client, mock_session_data
     ):
@@ -289,7 +289,7 @@ class TestGetPidOid4vp:
 class TestGetPidOid4vpAdditional:
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch("app.routes.oid4vp.session_manager.update_country")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch("app.routes.oid4vp.validate_vp_token")
     @patch("app.routes.oid4vp.cbor2elems")
     @patch("app.routes.oid4vp.post_redirect_with_payload")
@@ -348,7 +348,7 @@ class TestGetPidOid4vpAdditional:
 
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch("app.routes.oid4vp.session_manager.update_country")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch("app.routes.oid4vp.validate_vp_token")
     @patch("app.routes.oid4vp.cbor2elems")
     @patch("app.routes.oid4vp.post_redirect_with_payload")
@@ -402,7 +402,7 @@ class TestGetPidOid4vpAdditional:
         mock_post_redirect.assert_called_once()
 
     @patch("app.routes.oid4vp.session_manager.get_session")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch_configuration({  # Mock configuration (all modules)
         "service_url": "https://service.com/",
         "dynamic_presentation_url": "https://example.com/",
@@ -441,7 +441,7 @@ class TestGetPidOid4vpAdditional:
             client.get("/getpidoid4vp?response_code=resp123&session_id=123")
 
     @patch("app.routes.oid4vp.session_manager.get_session")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch_configuration({  # Mock configuration (all modules)
         "service_url": "https://service.com/",
         "dynamic_presentation_url": "https://example.com/",
@@ -470,7 +470,7 @@ class TestGetPidOid4vpAdditional:
 
     @patch("app.routes.oid4vp.session_manager.get_session")
     @patch("app.routes.oid4vp.session_manager.update_country")
-    @patch("app.services.oid4vp.requests.request")
+    @patch("app.services.oid4vp.HTTP.request")
     @patch("app.routes.oid4vp.validate_vp_token")
     @patch("app.routes.oid4vp.cbor2elems")
     @patch("app.routes.oid4vp.post_redirect_with_payload")
