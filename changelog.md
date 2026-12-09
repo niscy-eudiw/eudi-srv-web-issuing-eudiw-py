@@ -416,6 +416,7 @@ _30 Oct 2026_
 - A key attestation in a JWT proof header must carry a valid `c_nonce`.
 - Key attestations must have the `typ` header `key-attestation+jwt`.
 - A JWT proof `iss` must be the client's `client_id` (not checked in the pre-authorized code flow).
+- Token Status List references are draft 20; a `SUSPENDED` validator answer rejects a WIA or key attestation like a revoked one.
 
 ### Fixed
 - The nonce, credential request encryption and signing keys were parsed on every request.

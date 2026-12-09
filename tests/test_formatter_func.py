@@ -757,6 +757,87 @@ class TestSDJWTFormatter:
         mock_SDJWTIssuer.assert_called_once()
         assert result == "sdjwt_token_revocation"
 
+    @patch("builtins.open", new_callable=mock_open, read_data=b"fake_cert_data")
+    @patch("app.services.formatters.base64.b64encode", side_effect=lambda x: b"encoded_cert")
+    @patch("app.services.formatters.serialization.load_pem_private_key")
+    @patch(
+        "app.services.formatters.base64.urlsafe_b64decode",
+        side_effect=lambda x: b"decoded_device_key",
+    )
+    @patch("app.services.formatters.serialization.load_pem_public_key")
+    @patch(
+        "app.services.formatters.KeyData",
+        side_effect=lambda key, t: ("crv", b"x_bytes", b"y_bytes"),
+    )
+    @patch("app.services.formatters.ec_public_jwk", new=lambda key: {"kid": "country-kid"})
+    @patch("app.services.formatters.JWK")
+    @patch("app.services.formatters.SDJWTIssuer")
+    @patch(
+        "app.services.formatters.sdjwtNestedClaims", return_value={"claim_wrapped": "value"}
+    )
+    @patch("app.services.formatters.session_manager")
+    @patch("app.services.revocation_status.HTTP.post")
+    @patch_configuration({ # Mock country config
+        "service_url": "Fake_URL",
+        "frontend": {"default": "fe", "frontends_config": {"fe": {"url": "Fake_Frontend_URL"}}},
+        "countries": {
+            "FC": {
+                "name": "FormEU",
+                "keys": {
+                    "_default": {
+                        "private_key_path": "fake_path",
+                        "private_key": "PK Sample Content",
+                        "private_key_password": None,
+                        "certificate_path": "fake_cert_path",
+                        "certificate": "Fake_Certificate_Content"
+                    }
+                }
+            }
+        },
+        "revocation": {
+            "enabled": True,
+            "api_key": "Fake API-Key",
+            "take_batch_url": "Fake Take URL"
+        }
+    })
+    def test_status_claim_is_draft_20_status_list(
+        self,
+        mock_requests_post,
+        mock_sdjwt_session_manager,
+        mock_sdjwtNestedClaims,
+        mock_SDJWTIssuer,
+        mock_get_jwk,
+        mock_KeyData,
+        mock_load_public_key,
+        mock_urlsafe_b64decode,
+        mock_load_private_key,
+        mock_b64encode,
+        mock_open_file,
+    ):
+        """draft-ietf-oauth-status-list-20 section 6.2: 'status' is exactly {"status_list": {"idx", "uri"}}."""
+        uri = "https://revocation.test/token_status_list/FC/vct_value/f246a42c-8a0e-4e08-82ec-e2e92f69974e"
+        mock_requests_post.return_value = MagicMock(status_code=200)
+        mock_requests_post.return_value.json.return_value = {"items": [{
+            "status_list": {"idx": 4003, "uri": uri},
+            "identifier_list": {"id": "736a954c2ff357b8", "uri": uri.replace("token_status_list", "identifier_list")},
+        }]}
+        mock_load_private_key.return_value = MagicMock()
+        mock_sdjwt_session_manager.get_session.return_value = MagicMock(max_credential_exp=None)
+        mock_SDJWTIssuer.return_value = MagicMock(sd_jwt_issuance="sdjwt")
+        PID = {
+            "data": {"claims": {"name": "Alice"}},
+            "credential_metadata": {"issuer_config": {"validity": 365}, "vct": "vct_value"},
+            "device_publickey": "fake_device_key_base64",
+        }
+
+        with patch("app.services.revocation_status.record_issued_statuses"):
+            sdjwtFormatter(PID, "FC", "eu.europa.ec.eudi.pid_vc_sd_jwt", session_id="test-session-id")
+
+        status = mock_SDJWTIssuer.call_args.args[0]["status"]
+        assert status == {"status_list": {"idx": 4003, "uri": uri}}
+        assert type(status["status_list"]["idx"]) is int and isinstance(status["status_list"]["uri"], str)
+        assert "identifier_list" not in status
+
 
 class TestDatestringFormatter:
 
@@ -869,3 +950,69 @@ class TestCredentialIssuerUrl:
         from app.services.formatters import credential_issuer_url
 
         assert credential_issuer_url(None) == "https://issuer.test"
+
+
+def _mdoc_signing_material(tmp_path):
+    """An EC P-256 key (PEM) and a self-signed certificate (DER file) for a real mdoc."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test DS"), x509.NameAttribute(NameOID.COUNTRY_NAME, "FC")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = tmp_path / "ds.der"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.DER))
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    device = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return pem, str(cert_path), base64.urlsafe_b64encode(device).decode()
+
+
+def test_mdoc_mso_status_is_draft_20_status_list(tmp_path):
+    """draft-ietf-oauth-status-list-20 section 6.3: the signed MSO carries the text label "status"
+    with status_list.idx (uint) and status_list.uri (tstr); the CWT claim 65535 is absent."""
+    pem, cert_path, device_key = _mdoc_signing_material(tmp_path)
+    uri = "https://revocation.test/token_status_list/FC/Person/f246a42c-8a0e-4e08-82ec-e2e92f69974e"
+    id_uri = uri.replace("token_status_list", "identifier_list")
+    config = {
+        "countries": {"FC": {"keys": {"_default": {
+            "private_key": pem, "private_key_password": None, "certificate_path": cert_path,
+        }}}},
+        "revocation": {"enabled": True, "api_key": "key", "take_batch_url": "https://revocation.test/take/batch"},
+    }
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"items": [{
+        "status_list": {"idx": 4003, "uri": uri},
+        "identifier_list": {"id": "736a954c2ff357b8", "uri": id_uri},
+    }]}
+    with patch_configuration(config), \
+            patch("app.services.revocation_status.HTTP.post", return_value=response), \
+            patch("app.services.revocation_status.record_issued_statuses"), \
+            patch("app.services.formatters.session_manager") as sessions:
+        sessions.get_session.return_value = None
+        encoded = mdocFormatter(
+            data={"Person": {"name": "John Doe"}},
+            credential_metadata={"doctype": "Person", "issuer_config": {"namespace": "Person", "validity": 30}},
+            country="FC",
+            device_publickey=device_key,
+            session_id=None,
+        )
+
+    raw = encoded.decode() if isinstance(encoded, bytes) else encoded
+    issuer_signed = cbor2.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    issuer_auth = issuer_signed["issuerAuth"]
+    mso = cbor2.loads(cbor2.loads(issuer_auth[2]).value)
+    assert 65535 not in mso
+    assert mso["status"]["status_list"] == {"idx": 4003, "uri": uri}
+    assert type(mso["status"]["status_list"]["idx"]) is int and isinstance(mso["status"]["status_list"]["uri"], str)
+    assert mso["status"]["identifier_list"] == {"id": b"736a954c2ff357b8", "uri": id_uri}
+    encoded_info = cbor2.dumps(mso["status"]["status_list"], canonical=True)
+    assert bytes.fromhex("6369647819") + (4003).to_bytes(2, "big") in encoded_info  # "idx": uint 4003

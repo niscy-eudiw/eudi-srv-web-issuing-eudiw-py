@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from jwcrypto import jwe, jwk
 
+from app.core.errors import CertificateVerificationError
 from app.services import credential_issuance as ci
 from config_helpers import patch_configuration
 from proof_helpers import FRONTEND_URL, c_nonce, p256_jwk, proof_config, proof_jwt
@@ -490,3 +491,28 @@ class TestKidProofs:
 
         assert "error" not in result
         assert len(issue.call_args.args[1]["proofs"]) == 2
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        jwt.InvalidSignatureError("Signature verification failed"),
+        jwt.ExpiredSignatureError("Signature has expired"),
+        CertificateVerificationError("untrusted"),
+    ],
+)
+def test_invalid_key_attestation_never_reaches_the_status_validator(failure):
+    """draft-ietf-oauth-status-list-20 section 8.3: an invalid Referenced Token's Status List is not fetched."""
+    cfg = {"status_validator": {"enabled": True, "url": "https://status-validator.test/status"}}
+    with patch_configuration(cfg), patch.object(ci, "verify_jwt_with_x5c", side_effect=failure), patch.object(
+        ci, "check_status_list_revocation"
+    ) as single, patch.object(ci, "check_status_list_revocations") as batch, patch(
+        "app.services.auth_server.HTTP.post"
+    ) as post:
+        with pytest.raises(type(failure)):
+            ci.decode_verify_attestation("ka.jwt")
+        with pytest.raises(ci.InvalidProofError):
+            ci._verified_attestation("ka.jwt", "session-1", "test", require_nonce=True)
+    single.assert_not_called()
+    batch.assert_not_called()
+    post.assert_not_called()

@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 HTTP = new_session()
 
 _BATCH_SIZE = 100  # status-list-validator caps 'checks' at 100 items per call
-_REVOKED_STATUS = 1  # per draft-ietf-oauth-status-list-10: 0=VALID, 1=INVALID/revoked
+_REVOKED_STATUS = 1  # draft-ietf-oauth-status-list-20 section 7.1: 0 VALID, 1 INVALID, 2 SUSPENDED
 _HTTP_TIMEOUT = 15
 
 

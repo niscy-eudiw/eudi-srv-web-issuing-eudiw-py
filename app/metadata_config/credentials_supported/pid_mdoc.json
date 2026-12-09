@@ -57,6 +57,22 @@
                "uri":"https://examplestate.com/public/pid.png",
                "alt_text":"A square figure of a PID"
             }
+         },
+         {
+            "name":"PID (MSO Mdoc)",
+            "locale":"el",
+            "logo":{
+               "uri":"https://examplestate.com/public/pid.png",
+               "alt_text":"Τετράγωνη εικόνα ενός PID"
+            }
+         },
+         {
+            "name":"PID (MSO Mdoc)",
+            "locale":"pt-PT",
+            "logo":{
+               "uri":"https://examplestate.com/public/pid.png",
+               "alt_text":"Figura quadrada de um PID"
+            }
          }
       ],
       "credential_reuse_policy":{
@@ -84,6 +100,14 @@
                {
                   "name":"Family Name(s)",
                   "locale":"en"
+               },
+               {
+                  "name":"Επώνυμο(-α)",
+                  "locale":"el"
+               },
+               {
+                  "name":"Apelido(s)",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -99,6 +123,14 @@
                {
                   "name":"Given Name(s)",
                   "locale":"en"
+               },
+               {
+                  "name":"Όνομα(-τα)",
+                  "locale":"el"
+               },
+               {
+                  "name":"Nome(s) Próprio(s)",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -114,6 +146,14 @@
                {
                   "name":"Birth Date",
                   "locale":"en"
+               },
+               {
+                  "name":"Ημερομηνία Γέννησης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Data de Nascimento",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -129,6 +169,14 @@
                {
                   "name":"Birth Family Name(s)",
                   "locale":"en"
+               },
+               {
+                  "name":"Επώνυμο(-α) Γέννησης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Apelido(s) de Nascimento",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -144,6 +192,14 @@
                {
                   "name":"Birth Given Name(s)",
                   "locale":"en"
+               },
+               {
+                  "name":"Όνομα(-τα) Γέννησης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Nome(s) Próprio(s) de Nascimento",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -159,6 +215,14 @@
                {
                   "name":"Birth Place",
                   "locale":"en"
+               },
+               {
+                  "name":"Τόπος Γέννησης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Local de Nascimento",
+                  "locale":"pt-PT"
                }
             ],
             "issuer_conditions":{
@@ -202,6 +266,14 @@
                {
                   "name":"Resident Address",
                   "locale":"en"
+               },
+               {
+                  "name":"Διεύθυνση Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Morada de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -217,6 +289,14 @@
                {
                   "name":"Resident Country",
                   "locale":"en"
+               },
+               {
+                  "name":"Χώρα Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"País de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -232,6 +312,14 @@
                {
                   "name":"Resident State",
                   "locale":"en"
+               },
+               {
+                  "name":"Περιφέρεια Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Distrito de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -247,6 +335,14 @@
                {
                   "name":"Resident City",
                   "locale":"en"
+               },
+               {
+                  "name":"Πόλη Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Localidade de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -262,6 +358,14 @@
                {
                   "name":"Resident Postal Code",
                   "locale":"en"
+               },
+               {
+                  "name":"Ταχυδρομικός Κώδικας Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Código Postal de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -277,6 +381,14 @@
                {
                   "name":"Resident Street",
                   "locale":"en"
+               },
+               {
+                  "name":"Οδός Κατοικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Rua de Residência",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -292,6 +404,14 @@
                {
                   "name":"Resident House Number",
                   "locale":"en"
+               },
+               {
+                  "name":"Αριθμός Οικίας",
+                  "locale":"el"
+               },
+               {
+                  "name":"Número da Porta",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -307,6 +427,14 @@
                {
                   "name":"Personal Administrative Number",
                   "locale":"en"
+               },
+               {
+                  "name":"Προσωπικός Διοικητικός Αριθμός",
+                  "locale":"el"
+               },
+               {
+                  "name":"Número Administrativo Pessoal",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -322,6 +450,14 @@
                {
                   "name":"Sex",
                   "locale":"en"
+               },
+               {
+                  "name":"Φύλο",
+                  "locale":"el"
+               },
+               {
+                  "name":"Sexo",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -337,6 +473,14 @@
                {
                   "name":"Email Address",
                   "locale":"en"
+               },
+               {
+                  "name":"Διεύθυνση Ηλεκτρονικού Ταχυδρομείου",
+                  "locale":"el"
+               },
+               {
+                  "name":"Endereço de Correio Eletrónico",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -352,6 +496,14 @@
                {
                   "name":"Mobile Phone Number",
                   "locale":"en"
+               },
+               {
+                  "name":"Αριθμός Κινητού Τηλεφώνου",
+                  "locale":"el"
+               },
+               {
+                  "name":"Número de Telemóvel",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -367,6 +519,14 @@
                {
                   "name":"Nationality",
                   "locale":"en"
+               },
+               {
+                  "name":"Ιθαγένεια",
+                  "locale":"el"
+               },
+               {
+                  "name":"Nacionalidade",
+                  "locale":"pt-PT"
                }
             ],
             "issuer_conditions":{
@@ -394,6 +554,14 @@
                {
                   "name":"Issuance Date",
                   "locale":"en"
+               },
+               {
+                  "name":"Ημερομηνία Έκδοσης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Data de Emissão",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -408,6 +576,14 @@
                {
                   "name":"Expiry Date",
                   "locale":"en"
+               },
+               {
+                  "name":"Ημερομηνία Λήξης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Data de Validade",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -422,6 +598,14 @@
                {
                   "name":"Issuance Authority",
                   "locale":"en"
+               },
+               {
+                  "name":"Αρχή Έκδοσης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Entidade Emissora",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -437,6 +621,14 @@
                {
                   "name":"Document Number",
                   "locale":"en"
+               },
+               {
+                  "name":"Αριθμός Εγγράφου",
+                  "locale":"el"
+               },
+               {
+                  "name":"Número do Documento",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -452,6 +644,14 @@
                {
                   "name":"Trust Anchor",
                   "locale":"en"
+               },
+               {
+                  "name":"Άγκυρα Εμπιστοσύνης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Âncora de Confiança",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -466,6 +666,14 @@
                {
                   "name":"Issuing Country",
                   "locale":"en"
+               },
+               {
+                  "name":"Χώρα Έκδοσης",
+                  "locale":"el"
+               },
+               {
+                  "name":"País Emissor",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -481,6 +689,14 @@
                {
                   "name":"Portrait Image",
                   "locale":"en"
+               },
+               {
+                  "name":"Φωτογραφία Προσώπου",
+                  "locale":"el"
+               },
+               {
+                  "name":"Fotografia",
+                  "locale":"pt-PT"
                }
             ]
          },
@@ -494,6 +710,14 @@
                {
                   "name":"Issuing Jurisdiction",
                   "locale":"en"
+               },
+               {
+                  "name":"Δικαιοδοσία Έκδοσης",
+                  "locale":"el"
+               },
+               {
+                  "name":"Jurisdição Emissora",
+                  "locale":"pt-PT"
                }
             ]
          }

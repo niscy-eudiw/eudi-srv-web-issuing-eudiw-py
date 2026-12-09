@@ -252,3 +252,54 @@ class TestNightlyBatch:
 
 def test_default_context_constant():
     assert auth_server.WALLET_STATUS_CONTEXT == "WalletOrKeyStorageStatus"
+
+
+# draft-ietf-oauth-status-list-20: any status other than VALID (0x00) is not valid.
+SUSPENDED = {"valid": False, "status": 2, "status_description": "SUSPENDED", "cached": False}
+NOT_VALID = [
+    SUSPENDED,
+    {"valid": False, "status": 3, "status_description": "APPLICATION_SPECIFIC", "cached": False},
+    {"valid": False, "status": 0x10, "status_description": "UNKNOWN", "cached": False},
+]
+
+
+class TestSuspendedIsRevoked:
+    """A SUSPENDED (or any non-VALID) answer rejects WIAs and key attestations."""
+
+    @pytest.mark.parametrize("body", NOT_VALID)
+    def test_single_check(self, status_config, body):
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body=body)):
+            assert check_status_list_revocation(URL, 7, STATUS_URI) is True
+
+    def test_batch_check(self, status_config):
+        body = {"results": [{"index": 0, "valid": True, "status": 0}, {"index": 1, **SUSPENDED}]}
+        with patch("app.services.auth_server.HTTP.post", return_value=_response(body=body)):
+            assert auth_server.check_status_list_revocations(URL, [_entry(1)["status_list"], _entry(2)["status_list"]]) == [False, True]
+
+    def test_wia_suspended(self, status_config):
+        from app.routes import oidc
+
+        response = MagicMock()
+        response.json.return_value = {"active": True, "username": "session-1"}
+        with Flask(__name__).app_context(), patch.object(oidc, "introspect", return_value=response), patch.object(
+            oidc, "decode_authorization_server_jwt", return_value={"client_status": TestIssuanceFailsClosed.CLIENT_STATUS}
+        ), patch("app.services.auth_server.HTTP.post", return_value=_response(body=SUSPENDED)):
+            answer, status = oidc.verify_introspection("header.payload.signature")
+        assert status == 401
+        assert answer.get_json() == {"error": "invalid_token"}
+
+    def test_key_attestation_suspended(self, status_config):
+        from app.services import credential_issuance
+
+        claims = {
+            "attested_keys": [],
+            "key_storage_status": {"exp": 4102444800, "status": {"status_list": {"idx": 1, "uri": STATUS_URI}}},
+        }
+        with patch.object(credential_issuance, "verify_jwt_with_x5c", return_value=claims), patch(
+            "app.services.auth_server.HTTP.post", return_value=_response(body=SUSPENDED)
+        ):
+            with pytest.raises(credential_issuance.KARevokedError):
+                credential_issuance.decode_verify_attestation("ka.jwt")
+
+    def test_nightly_sweep_revokes_suspended(self, status_config):
+        assert nightly_sweep.is_revoked(SUSPENDED) is True

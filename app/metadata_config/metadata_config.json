@@ -54,6 +54,22 @@
             "uri":"https://dev.issuer.eudiw.dev/ic-logo.png",
             "alt_text":"EU Digital Identity Wallet Logo"
          }
+      },
+      {
+         "name":"Εκδότης Ψηφιακών Διαπιστευτηρίων",
+         "locale":"el",
+         "logo":{
+            "uri":"https://dev.issuer.eudiw.dev/ic-logo.png",
+            "alt_text":"Λογότυπο του Ευρωπαϊκού Πορτοφολιού Ψηφιακής Ταυτότητας"
+         }
+      },
+      {
+         "name":"Emissor de Credenciais Digitais",
+         "locale":"pt-PT",
+         "logo":{
+            "uri":"https://dev.issuer.eudiw.dev/ic-logo.png",
+            "alt_text":"Logótipo da Carteira Europeia de Identidade Digital"
+         }
       }
    ],
    "credential_configurations_supported":{
