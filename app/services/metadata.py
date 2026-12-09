@@ -361,6 +361,22 @@ class MetadataSigningError(Exception):
         self.details = details
 
 
+#: Error code returned when a frontend has no metadata signing key.
+SIGNED_METADATA_NOT_CONFIGURED = "signed_metadata_not_configured"
+
+
+class MetadataSigningNotConfigured(Exception):
+    """Raised when a frontend has no metadata signing key: it serves unsigned metadata only.
+
+    Args:
+        frontend_id: The frontend without a signing key.
+    """
+
+    def __init__(self, frontend_id: str) -> None:
+        super().__init__(f"No metadata signing key configured for frontend {frontend_id}")
+        self.frontend_id = frontend_id
+
+
 def signing_algorithm(private_key: Any) -> str:
     """Chooses the JWS algorithm matching a private key.
 
@@ -403,12 +419,15 @@ def sign_issuer_metadata(metadata: Dict[str, Any], issuer_frontend_id: str, iss:
         The signed metadata JWT.
 
     Raises:
+        MetadataSigningNotConfigured: If the frontend has no signing key.
         MetadataSigningError: If the key / certificate cannot be loaded or
             the key type is unsupported.
         KeyError: If the frontend is not configured.
         jwt.PyJWTError: If encoding fails.
     """
     frontend = frontend_config(issuer_frontend_id)
+    if not frontend.get("metadata_signing_key"):
+        raise MetadataSigningNotConfigured(issuer_frontend_id)
     # The registered claims are set last: metadata cannot override them.
     payload: Dict[str, Any] = {k: v for k, v in metadata.items() if k not in _REGISTERED_CLAIMS}
     payload["sub"] = frontend["url"]
@@ -418,7 +437,7 @@ def sign_issuer_metadata(metadata: Dict[str, Any], issuer_frontend_id: str, iss:
 
     try:
         private_key = serialization.load_pem_private_key(
-            frontend["metadata_signing_key"], password=frontend["metadata_signing_key_password"]
+            frontend["metadata_signing_key"], password=frontend.get("metadata_signing_key_password")
         )
     except Exception as e:
         logger.exception("Error loading metadata signing key")

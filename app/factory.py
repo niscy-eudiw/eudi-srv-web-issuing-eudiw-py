@@ -21,8 +21,8 @@ The PID Issuer Web service is a component of the PID Provider backend. Its
 main goal is to issue the PID in cbor/mdoc (ISO 18013-5 mdoc) and SD-JWT
 format.
 
-Start-up work with external side effects (Postgres pool, nightly sweep
-scheduler, trusted CA loading) happens in :func:`create_app`, never at
+Start-up work with external side effects (optional Postgres pool, scheduler,
+trusted CA loading) happens in :func:`create_app`, never at
 import time, and is skipped in test environments unless explicitly enabled
 with ``INIT_BACKGROUND_SERVICES`` / ``LOAD_TRUSTED_CAS``.
 """
@@ -67,18 +67,44 @@ def _register_blueprints(app: Flask) -> None:
         app.register_blueprint(getattr(importlib.import_module(module_name), attribute))
 
 
+#: Logged at start-up when the backend runs without the status database.
+NO_DATABASE_WARNING = (
+    "No status database (postgres section absent or enabled: false): WIA / key attestation "
+    "status records are not stored and the nightly status sweep does not run, so credentials "
+    "of revoked wallets are not revoked automatically."
+)
+
+
 def _start_background_services(app: Flask) -> None:
-    """Initializes the status persistence pool and starts the scheduler.
+    """Initializes the status persistence pool (if configured) and starts the scheduler.
+
+    The scheduler always runs: it also purges expired in-memory entries.
 
     Args:
         app: The application (for logging).
+
+    Raises:
+        RuntimeError: When the database is off but ``revocation.enabled`` is
+            true: credentials of revoked wallets could then never be revoked.
     """
-    from app.repositories.status_store import init_db_status
+    from app.repositories.status_store import db_enabled, disable_db_status, init_db_status
     from app.services.scheduler import start_scheduler
 
-    init_db_status(app_config.CONFIGURATION["postgres"])
+    configuration = app_config.CONFIGURATION
+    if db_enabled(configuration):
+        init_db_status(configuration["postgres"])
+        started = "status DB pool, scheduler"
+    else:
+        if (configuration.get("revocation") or {}).get("enabled", True):
+            raise RuntimeError(
+                "revocation.enabled is true but there is no status database (postgres section absent "
+                "or enabled: false): configure postgres, or set revocation.enabled to false"
+            )
+        disable_db_status()
+        app.logger.warning(NO_DATABASE_WARNING)
+        started = "scheduler, no status DB"
     start_scheduler()
-    app.logger.info("Background services started (status DB pool, scheduler).")
+    app.logger.info(f"Background services started ({started}).")
 
 
 #: Defaults of ``session_file_threshold`` (server-side session files kept)

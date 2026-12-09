@@ -23,7 +23,8 @@ All endpoints are for other EUDIW services and require an API key in the
 * ``GET /metadata/<frontend_id>``: unsigned metadata documents of a frontend
   (``backend_api_key``).
 * ``GET /metadata/<frontend_id>/signed``: signed credential issuer metadata
-  (``backend_api_key``).
+  (``backend_api_key``); ``404 signed_metadata_not_configured`` for a
+  frontend without a metadata signing key.
 * ``POST /metadata/metadata_signer``: signs arbitrary issuer metadata
   (``admin_api_key``).
 """
@@ -40,7 +41,12 @@ from app.core.config import CONFIGURATION
 from app.core.security import require_admin_api_key, require_api_key
 from app.core.log_utils import safe
 from app.services.frontend_metadata import UnknownFrontendError, build_frontend_metadata, sign_frontend_metadata
-from app.services.metadata import MetadataSigningError, sign_issuer_metadata
+from app.services.metadata import (
+    SIGNED_METADATA_NOT_CONFIGURED,
+    MetadataSigningError,
+    MetadataSigningNotConfigured,
+    sign_issuer_metadata,
+)
 
 metadata = Blueprint("metadata", __name__, url_prefix="/metadata")
 
@@ -78,8 +84,9 @@ def metadata_signer() -> Tuple[Response, int]:
         iss (optional): Party attesting to the claims.
 
     Returns:
-        ``({"signed_metadata": <jwt>}, 200)``, ``400`` for invalid input or
-        ``500`` when signing fails.
+        ``({"signed_metadata": <jwt>}, 200)``, ``400`` for invalid input,
+        ``404`` for an unknown frontend or one without a metadata signing key,
+        or ``500`` when signing fails.
     """
     try:
         data = request.get_json()
@@ -101,6 +108,8 @@ def metadata_signer() -> Tuple[Response, int]:
         signed = sign_issuer_metadata(metadata_content, issuer_frontend_id, iss=data.get("iss"))
         return jsonify({"signed_metadata": signed}), 200
 
+    except MetadataSigningNotConfigured as e:
+        return _not_configured(e.frontend_id)
     except MetadataSigningError as e:
         logger.exception(f"Metadata signing failed: {safe(e.message)}: {safe(e.details)}")
         return _error(e.message, 500)
@@ -123,6 +132,21 @@ def _unknown_frontend(frontend_id: str) -> Tuple[Response, int]:
     """
     logger.warning(f"Metadata requested for unknown frontend_id {safe(frontend_id, 64)}")
     return _error("unknown_frontend", 404)
+
+
+def _not_configured(frontend_id: str) -> Tuple[Response, int]:
+    """Builds the 404 answer for a frontend without a metadata signing key.
+
+    Not an error: such a frontend serves unsigned metadata only.
+
+    Args:
+        frontend_id: Requested frontend id.
+
+    Returns:
+        ``(json_response, 404)``.
+    """
+    logger.info(f"Signed metadata not configured for frontend {safe(frontend_id, 64)}")
+    return _error(SIGNED_METADATA_NOT_CONFIGURED, 404)
 
 
 @metadata.route("<frontend_id>", methods=["GET"])
@@ -159,14 +183,23 @@ def frontend_signed_metadata(frontend_id: str) -> Tuple[Response, int]:
 
     Returns:
         ``({"signed_metadata": <jwt>}, 200)``, ``404`` for an unknown frontend
-        or ``500`` when signing fails.
+        (``unknown_frontend``) or one without a metadata signing key
+        (``signed_metadata_not_configured``), or ``500`` when signing fails.
     """
     logger.debug(f"Signed metadata requested for frontend {safe(frontend_id, 64)}")
     try:
         signed = sign_frontend_metadata(frontend_id)
     except UnknownFrontendError:
         return _unknown_frontend(frontend_id)
+    except MetadataSigningNotConfigured:
+        return _not_configured(frontend_id)
     except MetadataSigningError as e:
         logger.exception(f"Signed metadata for {safe(frontend_id, 64)} failed: {safe(e.message)}: {safe(e.details)}")
         return _error(e.message, 500)
+    except jwt.PyJWTError:
+        logger.exception(f"JWT encoding error in signed metadata for {safe(frontend_id, 64)}")
+        return _error("JWT encoding failed", 500)
+    except Exception:
+        logger.exception(f"General exception while signing metadata for {safe(frontend_id, 64)}")
+        return _error("Internal server error", 500)
     return jsonify({"signed_metadata": signed}), 200

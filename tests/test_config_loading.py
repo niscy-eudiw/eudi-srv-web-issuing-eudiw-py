@@ -138,6 +138,44 @@ def test_frontend_id_must_be_a_path_segment(config_files, frontend_id):
         config.load_config(str(config_files))
 
 
+class TestMetadataSigningOptional:
+    """A frontend's metadata signing key and access certificate: both or neither."""
+
+    @staticmethod
+    def _edit_frontend(config_files, **changes):
+        data = yaml.safe_load(config_files.read_text())
+        frontend = data["frontend"]["frontends_config"]["fe1"]
+        for key, value in changes.items():
+            if value is None:
+                frontend.pop(key, None)
+            else:
+                frontend[key] = value
+        config_files.write_text(yaml.safe_dump(data))
+
+    def test_neither_path_means_no_signing(self, config_files):
+        self._edit_frontend(config_files, metadata_signing_key_path=None, metadata_access_certificate_path=None)
+
+        frontend = config.load_config(str(config_files))["frontend"]["frontends_config"]["fe1"]
+        assert "metadata_signing_key" not in frontend
+        assert "metadata_access_certificate" not in frontend
+
+    @pytest.mark.parametrize("missing", ["metadata_signing_key_path", "metadata_access_certificate_path"])
+    def test_only_one_path_fails(self, config_files, missing):
+        self._edit_frontend(config_files, **{missing: None})
+        with pytest.raises(RuntimeError, match="set both metadata_signing_key_path and"):
+            config.load_config(str(config_files))
+
+    def test_password_without_key_fails(self, config_files):
+        self._edit_frontend(
+            config_files,
+            metadata_signing_key_path=None,
+            metadata_access_certificate_path=None,
+            metadata_signing_key_password="secret",
+        )
+        with pytest.raises(RuntimeError, match="metadata_signing_key_password is set without"):
+            config.load_config(str(config_files))
+
+
 class TestRegistrationCertificate:
     JWT = "eyJ0eXAiOiJyYy13cnArand0In0.eyJuYW1lIjoiSXNzdWVyIn0.c2ln"
 

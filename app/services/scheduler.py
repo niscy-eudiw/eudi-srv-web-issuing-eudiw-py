@@ -15,8 +15,8 @@
 # limitations under the License.
 #
 ###############################################################################
-"""In-process APScheduler running the nightly status sweep and the purge of
-expired in-memory entries."""
+"""In-process APScheduler running the purge of expired in-memory entries and,
+when there is something to sweep, the nightly status sweep."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.config import CONFIGURATION
 from app.repositories.offer_store import purge_expired
+from app.repositories.status_store import db_enabled
 from app.services.nightly_sweep import run_sweep
 
 logger = logging.getLogger(__name__)
@@ -40,12 +41,33 @@ DEFAULT_CLEANUP_INTERVAL = 60
 _scheduler: Optional[BackgroundScheduler] = None
 
 
+def sweep_enabled() -> bool:
+    """Tells whether the nightly status sweep has anything to do.
+
+    It reads the status database, asks the status validator and revokes
+    through the status list service, so it needs all three: the database
+    (:func:`~app.repositories.status_store.db_enabled`),
+    ``revocation.enabled`` and ``status_validator.enabled``.
+
+    Returns:
+        ``True`` when the sweep must be scheduled.
+    """
+    revocation = CONFIGURATION.get("revocation") or {}
+    status_validator = CONFIGURATION.get("status_validator") or {}
+    return (
+        db_enabled(CONFIGURATION)
+        and bool(revocation.get("enabled", True))
+        and bool(status_validator.get("enabled", False))
+    )
+
+
 def start_scheduler() -> BackgroundScheduler:
     """Starts the background scheduler inside this Flask process.
 
-    It runs the nightly status sweep at 2:00am and purges expired offers,
-    revocation requests and sessions every ``expiry.cleanup_interval``
-    minutes (default :data:`DEFAULT_CLEANUP_INTERVAL`).
+    It purges expired offers, revocation requests and sessions every
+    ``expiry.cleanup_interval`` minutes (default
+    :data:`DEFAULT_CLEANUP_INTERVAL`) and, when :func:`sweep_enabled`, runs
+    the nightly status sweep at 2:00am.
 
     Safe to call once at start-up for a single-process deployment;
     subsequent calls return the already running scheduler.
@@ -58,13 +80,15 @@ def start_scheduler() -> BackgroundScheduler:
         return _scheduler
 
     _scheduler = BackgroundScheduler()
-    _scheduler.add_job(
-        run_sweep,
-        trigger=CronTrigger(hour=2, minute=00),
-        id="nightly_status_sweep",
-        max_instances=1,
-        coalesce=True,
-    )
+    sweep = sweep_enabled()
+    if sweep:
+        _scheduler.add_job(
+            run_sweep,
+            trigger=CronTrigger(hour=2, minute=00),
+            id="nightly_status_sweep",
+            max_instances=1,
+            coalesce=True,
+        )
     cleanup_interval = CONFIGURATION["expiry"].get("cleanup_interval", DEFAULT_CLEANUP_INTERVAL)
     _scheduler.add_job(
         purge_expired,
@@ -75,8 +99,6 @@ def start_scheduler() -> BackgroundScheduler:
     )
     _scheduler.start()
     atexit.register(_scheduler.shutdown, wait=False)
-    logger.info(
-        f"Scheduler started (nightly sweep daily at 2:00am, purge of expired entries "
-        f"every {cleanup_interval} min)."
-    )
+    sweep_text = "nightly sweep daily at 2:00am" if sweep else "no nightly sweep"
+    logger.info(f"Scheduler started ({sweep_text}, purge of expired entries every {cleanup_interval} min).")
     return _scheduler

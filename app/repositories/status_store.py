@@ -25,6 +25,10 @@ Every status entry reserved at issuance is also recorded in
 ``issued_status_entry`` with its session and credential type, so revoking
 one presented instance of a batch revokes all of them (see
 :func:`batch_status_entries`).
+
+The database is optional (:func:`db_enabled`): without one,
+:func:`disable_db_status` makes the writes no-ops, the nightly sweep does not
+run and revoking a credential no longer revokes the rest of its batch.
 """
 
 from __future__ import annotations
@@ -38,6 +42,36 @@ from psycopg_pool import ConnectionPool
 logger = logging.getLogger(__name__)
 
 _pool: ConnectionPool | None = None
+#: True once :func:`disable_db_status` ran: there is deliberately no database.
+_disabled = False
+
+
+def db_enabled(configuration: Mapping[str, Any]) -> bool:
+    """Tells whether the configuration asks for the status database.
+
+    The database is off when the ``postgres`` section is absent or empty, or
+    sets ``enabled: false``; ``enabled`` defaults to true.
+
+    Args:
+        configuration: The whole backend configuration.
+
+    Returns:
+        ``True`` when the status database must be used.
+    """
+    section = configuration.get("postgres")
+    if not section:
+        return False
+    return bool(section.get("enabled", True))
+
+
+def disable_db_status() -> None:
+    """Runs without a database: :func:`persist_client_status` becomes a no-op.
+
+    Call once at start-up instead of :func:`init_db_status` when
+    :func:`db_enabled` is false.
+    """
+    global _disabled
+    _disabled = True
 
 
 def build_conninfo(postgres_config: Mapping[str, Any]) -> str:
@@ -198,12 +232,13 @@ def persist_client_status(session_id: str, client_status: dict[str, Any] | None)
     Args:
         session_id: Session the tree belongs to.
         client_status: The :attr:`Session.client_status` structure. Nothing
-            is written when empty.
+            is written when empty, or when the database is disabled
+            (:func:`disable_db_status`).
 
     Raises:
         Exception: Any database error is logged and re-raised.
     """
-    if not client_status:
+    if not client_status or _disabled:
         return
 
     try:

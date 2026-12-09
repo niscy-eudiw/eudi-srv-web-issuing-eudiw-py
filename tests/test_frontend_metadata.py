@@ -20,6 +20,7 @@ import base64
 import copy
 import hashlib
 import json
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -35,6 +36,7 @@ from app.services.frontend_metadata import (
     build_frontend_metadata,
     sign_frontend_metadata,
 )
+from app.services import metadata as metadata_service
 from app.services.metadata import replace_domain
 from app.utils.encoding import urlsafe_b64encode_nopad
 from config_helpers import patch_configuration
@@ -370,6 +372,59 @@ class TestEndpoints:
     def test_metadata_signer_validation(self, client, config):
         response = client.post("/metadata/metadata_signer", json={"metadata": {}}, headers=HEADERS)
         assert response.status_code == 400
+
+
+class TestWithoutSigningKey:
+    """A frontend without metadata signing keys serves unsigned metadata only."""
+
+    @pytest.fixture
+    def unsigned_config(self, signing_material):
+        config = _config(signing_material)
+        frontend = config["frontend"]["frontends_config"][FRONTEND_ID]
+        for key in ("metadata_signing_key", "metadata_access_certificate", "metadata_signing_key_password"):
+            del frontend[key]
+        with patch_configuration(config) as cfg:
+            yield cfg
+
+    def test_unsigned_documents_still_served(self, client, unsigned_config):
+        response = client.get(f"/metadata/{FRONTEND_ID}", headers=HEADERS)
+        assert response.status_code == 200
+        assert response.get_json()["openid_credential_issuer"]["credential_issuer"] == FRONTEND_URL
+
+    def test_signed_document_not_configured(self, client, unsigned_config):
+        response = client.get(f"/metadata/{FRONTEND_ID}/signed", headers=HEADERS)
+        assert response.status_code == 404
+        assert response.get_json() == {"error": "signed_metadata_not_configured"}
+
+    def test_metadata_signer_not_configured(self, client, unsigned_config):
+        response = client.post(
+            "/metadata/metadata_signer",
+            json={"metadata": {"credential_issuer": FRONTEND_URL}, "issuer_frontend_id": FRONTEND_ID},
+            headers=HEADERS,
+        )
+        assert response.status_code == 404
+        assert response.get_json() == {"error": "signed_metadata_not_configured"}
+
+    def test_sign_issuer_metadata_raises(self, unsigned_config):
+        with pytest.raises(metadata_service.MetadataSigningNotConfigured) as exc:
+            metadata_service.sign_issuer_metadata({}, FRONTEND_ID)
+        assert exc.value.frontend_id == FRONTEND_ID
+
+
+class TestSignedRouteErrors:
+    """``/signed`` answers JSON errors, never the generic 500 page."""
+
+    def test_jwt_encoding_error(self, client, config):
+        with patch("app.routes.metadata.sign_frontend_metadata", side_effect=jwt.PyJWTError("boom")):
+            response = client.get(f"/metadata/{FRONTEND_ID}/signed", headers=HEADERS)
+        assert response.status_code == 500
+        assert response.get_json() == {"error": "JWT encoding failed"}
+
+    def test_unexpected_error(self, client, config):
+        with patch("app.routes.metadata.sign_frontend_metadata", side_effect=ValueError("secret detail")):
+            response = client.get(f"/metadata/{FRONTEND_ID}/signed", headers=HEADERS)
+        assert response.status_code == 500
+        assert response.get_json() == {"error": "Internal server error"}
 
 
 def test_module_exports_template_dir():

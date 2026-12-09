@@ -22,6 +22,8 @@ To install [Flask](https://flask.palletsprojects.com/en/stable/), please follow 
 
 ## 3. PostgreSQL
 
+Only needed when the issuer revokes credentials (`revocation.enabled: true`): it holds the wallet / key attestation status records the nightly sweep checks. An issuer without revocation can leave out the `postgres` section (step 7) and skip this step and step 6.
+
 The EUDIW Issuer was tested with
 
 + PostgreSQL v. 16.14
@@ -73,7 +75,7 @@ To run the EUDIW Issuer, please follow these simple steps (some of which may hav
     pip install -r app/requirements.txt
     ```
 
-6. Setup database
+6. Setup database (only with revocation, see [PostgreSQL](#3-postgresql))
 
     Make sure PostgreSQL is installed and running (see [PostgreSQL downloads](https://www.postgresql.org/download/) if you haven't installed it yet).
 
@@ -117,6 +119,12 @@ To run the EUDIW Issuer, please follow these simple steps (some of which may hav
      - `host`, `port`: address of the PostgreSQL instance
      - `dbname`: name of the database to connect to
      - `user`, `password`: credentials with access to that database
+     - `enabled` (default `true`): `false`, or leaving the section out, runs without a database. Then no wallet / key attestation status records are stored, the nightly sweep does not run, and revoking a credential no longer revokes the rest of its batch. Start-up requires `revocation.enabled: false` in that case.
+
+   - **`frontend.frontends_config.<frontend_id>`** metadata signing (optional):
+     - `metadata_signing_key_path`, `metadata_access_certificate_path`: key (PEM) and certificate (PEM) that sign the frontend's signed metadata; set both or neither
+     - `metadata_signing_key_password`: password of an encrypted key (`null` otherwise)
+     - Without them the frontend serves unsigned metadata only: `GET /metadata/<frontend_id>/signed` and `POST /metadata/metadata_signer` answer `404 {"error": "signed_metadata_not_configured"}`
    
    - **`status_validator`** — URL for the service where revocation/validity status of Referenced Tokens can be checked against a Token Status List
      - `url`: endpoint of the Status Validator service

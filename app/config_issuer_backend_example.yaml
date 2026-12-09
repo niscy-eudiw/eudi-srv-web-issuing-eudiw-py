@@ -155,7 +155,9 @@ frontend:
       url: "${frontend_url}"
       # Private key (PEM) and certificate that sign this frontend's
       # signed_metadata. The key is a SECRET; password is null when the key
-      # is not encrypted (SECRET when set).
+      # is not encrypted (SECRET when set). Optional: set both paths or
+      # neither. Without them the frontend serves unsigned metadata only
+      # (GET /metadata/<id>/signed answers 404 signed_metadata_not_configured).
       metadata_signing_key_path: "${keys_dir}/PID-DS-03.key"
       metadata_access_certificate_path: "${certs_dir}/PID-DS-03.crt"
       metadata_signing_key_password: null
@@ -285,8 +287,13 @@ credential_offer_scheme: "haip-vci://"
 # POSTGRES CONFIGURATION
 # ============================================================================
 # Database of the WIA / key attestation status records the nightly sweep
-# checks. Required (not used in the test environment). port defaults to
-# 5432; password is a SECRET.
+# checks. port defaults to 5432; password is a SECRET.
+# Optional: without this section (or with enabled: false) no status records
+# are stored, the nightly sweep does not run, and revoking a credential no
+# longer revokes the other credentials of its batch. Start-up then requires
+# revocation.enabled: false (credentials of revoked wallets could otherwise
+# never be revoked).
+# enabled (default true): false turns the database off.
 postgres:
   host: "localhost"
   port: 5432

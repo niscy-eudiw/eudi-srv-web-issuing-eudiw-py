@@ -71,7 +71,7 @@ Pre-requisites:
 
 + Python v. 3.9 or 3.10
 + Flask v. 2.3 or higher
-+ PostgreSQL v. 16.14
++ PostgreSQL v. 16.14 (only needed with revocation: `revocation.enabled: true`)
 
 Click [here](install.md) for detailed installation instructions.
 

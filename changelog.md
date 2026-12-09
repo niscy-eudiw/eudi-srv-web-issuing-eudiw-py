@@ -402,6 +402,8 @@ _30 Oct 2026_
 ### Added
 - `revocation.take_batch_url` (replaces `take_url`): the status list entries of a credential request are reserved in one call.
 - `trust_validator.cache_ttl` (default 300 s) and `cache_max_size` (default 256): trust validator answers that accept a chain are reused, never past the leaf's expiry.
+- The `postgres` section is optional (absent or `enabled: false`): without a database no WIA / key attestation status records are stored, the nightly sweep does not run and revoking a credential no longer revokes the rest of its batch. Start-up then requires `revocation.enabled: false`.
+- Metadata signing is optional per frontend: set both `metadata_signing_key_path` and `metadata_access_certificate_path`, or neither. Without them `GET /metadata/<frontend_id>/signed` and `POST /metadata/metadata_signer` answer `404 {"error": "signed_metadata_not_configured"}`.
 
 ### Changed
 - Outgoing HTTP calls reuse their connections.
@@ -417,9 +419,11 @@ _30 Oct 2026_
 - Key attestations must have the `typ` header `key-attestation+jwt`.
 - A JWT proof `iss` must be the client's `client_id` (not checked in the pre-authorized code flow).
 - Token Status List references are draft 20; a `SUSPENDED` validator answer rejects a WIA or key attestation like a revoked one.
+- The nightly status sweep is scheduled only when the database, `revocation.enabled` and `status_validator.enabled` are all on; the purge of expired entries always runs.
 
 ### Fixed
 - The nonce, credential request encryption and signing keys were parsed on every request.
 - A holder key proven more than once in a request got several credentials (repeated or overlapping key attestations, or a JWT proof of an attested key).
 - Key attestations with private key material in `attested_keys` were accepted.
 - `x5c` proofs were rejected as having no usable `jwk`.
+- `GET /metadata/<frontend_id>/signed` answered a generic error page on JWT encoding or unexpected errors; it now answers JSON like `metadata_signer`.

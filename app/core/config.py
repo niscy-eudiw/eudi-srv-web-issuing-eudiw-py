@@ -170,12 +170,46 @@ def _load_registration_certificate(frontend_id: str, path: str) -> str:
     return token
 
 
+def _load_metadata_signing(frontend_id: str, frontend: dict[str, Any]) -> None:
+    """Loads a frontend's optional metadata signing key and access certificate.
+
+    Both ``metadata_signing_key_path`` and ``metadata_access_certificate_path``
+    are set (signed metadata is served) or neither is (unsigned metadata only).
+
+    Args:
+        frontend_id: Frontend the keys belong to (for errors).
+        frontend: The frontend's ``frontends_config`` entry. Mutated in place.
+
+    Raises:
+        OSError: If a file cannot be read.
+        RuntimeError: If only one of the two paths is set, or a key password
+            is set without a key.
+    """
+    key_path = frontend.get("metadata_signing_key_path")
+    certificate_path = frontend.get("metadata_access_certificate_path")
+    if key_path and certificate_path:
+        frontend["metadata_signing_key"] = _load_file(key_path)
+        frontend["metadata_access_certificate"] = _load_file(certificate_path)
+        return
+    if key_path or certificate_path:
+        raise RuntimeError(
+            f"Frontend {frontend_id}: set both metadata_signing_key_path and "
+            "metadata_access_certificate_path, or neither (no signed metadata)"
+        )
+    if frontend.get("metadata_signing_key_password"):
+        raise RuntimeError(
+            f"Frontend {frontend_id}: metadata_signing_key_password is set without metadata_signing_key_path"
+        )
+
+
 def process_config(config: dict[str, Any]) -> dict[str, Any]:
     """Loads all key/certificate files referenced by the configuration.
 
     For every frontend, the global ``keys`` section and every country key
     entry, the ``*_path`` value is read and the bytes are stored under the
-    matching key without the ``_path`` suffix. A frontend's optional
+    matching key without the ``_path`` suffix. A frontend's metadata signing
+    key and access certificate are optional (both or neither, see
+    :func:`_load_metadata_signing`); its optional
     ``registration_certificate_path`` is stored as a string (the JWT).
 
     Args:
@@ -187,18 +221,16 @@ def process_config(config: dict[str, Any]) -> dict[str, Any]:
     Raises:
         OSError: If a referenced key or certificate file cannot be read.
         KeyError: If a mandatory section is missing.
-        RuntimeError: If a registration certificate is not a JWT, or a
-            frontend id is not a plain URL path segment.
+        RuntimeError: If a registration certificate is not a JWT, a
+            frontend id is not a plain URL path segment, or a frontend's
+            metadata signing settings are incomplete.
     """
     for frontend_id, frontend in config["frontend"]["frontends_config"].items():
         # The id is the last path segment of the frontend's issuer at the
         # authorization server (<authorization_server.base_url>/<id>).
         if not isinstance(frontend_id, str) or not FRONTEND_ID_PATTERN.match(frontend_id):
             raise RuntimeError(f"Frontend id {frontend_id!r} may only contain letters, digits, '_' and '-'")
-        frontend["metadata_signing_key"] = _load_file(frontend["metadata_signing_key_path"])
-        frontend["metadata_access_certificate"] = _load_file(
-            frontend["metadata_access_certificate_path"]
-        )
+        _load_metadata_signing(frontend_id, frontend)
         if frontend.get("registration_certificate_path"):
             frontend["registration_certificate"] = _load_registration_certificate(
                 frontend_id, frontend["registration_certificate_path"]

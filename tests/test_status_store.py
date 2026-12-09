@@ -86,6 +86,31 @@ def test_requires_initialisation():
         status_store._pool = saved
 
 
+@pytest.mark.parametrize(
+    "configuration, expected",
+    [
+        ({}, False),
+        ({"postgres": None}, False),
+        ({"postgres": {}}, False),
+        ({"postgres": {"host": "db", "enabled": False}}, False),
+        ({"postgres": {"host": "db"}}, True),
+        ({"postgres": {"host": "db", "enabled": True}}, True),
+    ],
+)
+def test_db_enabled(configuration, expected):
+    assert status_store.db_enabled(configuration) is expected
+
+
+def test_persist_is_a_noop_when_database_disabled():
+    saved_pool, saved_disabled = status_store._pool, status_store._disabled
+    status_store._pool = None
+    try:
+        status_store.disable_db_status()
+        status_store.persist_client_status("s1", CLIENT_STATUS)  # no pool, no error
+    finally:
+        status_store._pool, status_store._disabled = saved_pool, saved_disabled
+
+
 def test_to_jsonb():
     assert status_store.to_jsonb(None) is None
     assert status_store.to_jsonb({"a": 1}).obj == {"a": 1}

@@ -230,3 +230,45 @@ class TestFactoryStartup:
         init_db.assert_called_once_with({"host": "db"})
         scheduler.assert_called_once()
         assert app.static_folder is None
+
+    @staticmethod
+    def _start(config):
+        from app import factory
+
+        # configure_logging replaces the root handlers, which would hide the log from caplog.
+        with patch_configuration(config), patch("app.factory.configure_logging"), patch(
+            "app.services.metadata.setup_metadata"
+        ), patch(
+            "app.repositories.status_store.init_db_status"
+        ) as init_db, patch("app.repositories.status_store.disable_db_status") as disable_db, patch(
+            "app.services.scheduler.start_scheduler"
+        ) as scheduler:
+            factory.create_app({"INIT_BACKGROUND_SERVICES": True, "LOAD_TRUSTED_CAS": False})
+        return init_db, disable_db, scheduler
+
+    @pytest.mark.parametrize("postgres", [None, {"host": "db", "enabled": False}], ids=["absent", "disabled"])
+    def test_startup_without_database(self, tmp_path, caplog, postgres):
+        from app import factory
+
+        config = {
+            "logging": {"backend_path": str(tmp_path / "backend.log")},
+            "frontend": {"frontends_config": {}},
+            "revocation": {"enabled": False},
+        }
+        if postgres is not None:
+            config["postgres"] = postgres
+        init_db, disable_db, scheduler = self._start(config)
+
+        init_db.assert_not_called()
+        disable_db.assert_called_once()
+        scheduler.assert_called_once()  # the purge of expired entries still runs
+        assert factory.NO_DATABASE_WARNING in caplog.text
+
+    def test_revocation_without_database_refuses_to_start(self, tmp_path):
+        config = {
+            "logging": {"backend_path": str(tmp_path / "backend.log")},
+            "frontend": {"frontends_config": {}},
+            "revocation": {"enabled": True},
+        }
+        with pytest.raises(RuntimeError, match="revocation.enabled is true but there is no status database"):
+            self._start(config)

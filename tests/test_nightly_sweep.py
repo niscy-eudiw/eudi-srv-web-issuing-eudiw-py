@@ -177,11 +177,19 @@ class TestScheduler:
         yield
         scheduler._scheduler = saved
 
+    #: Configuration under which the nightly sweep has work to do.
+    SWEEP_CONFIG = {
+        "expiry": {"session": 30},
+        "postgres": {"host": "db"},
+        "revocation": {"enabled": True},
+        "status_validator": {"enabled": True},
+    }
+
     def test_starts_once_with_nightly_job_and_purge(self):
         instance = MagicMock()
         with patch("app.services.scheduler.BackgroundScheduler", return_value=instance) as cls, patch(
             "app.services.scheduler.atexit.register"
-        ) as register, patch.dict(scheduler.CONFIGURATION, {"expiry": {"session": 30}}):
+        ) as register, patch.dict(scheduler.CONFIGURATION, self.SWEEP_CONFIG):
             first = scheduler.start_scheduler()
             second = scheduler.start_scheduler()
 
@@ -202,6 +210,28 @@ class TestScheduler:
         assert purge.args[0] is offer_store.purge_expired
         assert (purge.kwargs["max_instances"], purge.kwargs["coalesce"]) == (1, True)
         assert purge.kwargs["trigger"].interval == datetime.timedelta(minutes=scheduler.DEFAULT_CLEANUP_INTERVAL)
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"postgres": None},
+            {"postgres": {"host": "db", "enabled": False}},
+            {"revocation": {"enabled": False}},
+            {"status_validator": {"enabled": False}},
+        ],
+        ids=["no_postgres", "postgres_disabled", "revocation_off", "status_validator_off"],
+    )
+    def test_no_sweep_without_database_revocation_or_validator(self, override):
+        config = {**self.SWEEP_CONFIG, **override}
+        instance = MagicMock()
+        with patch("app.services.scheduler.BackgroundScheduler", return_value=instance), patch(
+            "app.services.scheduler.atexit.register"
+        ), patch.dict(scheduler.CONFIGURATION, config):
+            scheduler.start_scheduler()
+
+        # The purge of expired in-memory entries always runs.
+        assert [c.kwargs["id"] for c in instance.add_job.call_args_list] == ["purge_expired"]
+        instance.start.assert_called_once()
 
     def test_purge_interval_comes_from_config(self):
         instance = MagicMock()
