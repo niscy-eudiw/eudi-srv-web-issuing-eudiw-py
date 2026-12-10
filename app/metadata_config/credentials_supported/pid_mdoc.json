@@ -59,7 +59,7 @@
             }
          },
          {
-            "name":"PID (MSO Mdoc)",
+            "name":"Δεδομένα ταυτοποίησης προσώπου (MSO Mdoc)",
             "locale":"el",
             "logo":{
                "uri":"https://examplestate.com/public/pid.png",
@@ -171,7 +171,7 @@
                   "locale":"en"
                },
                {
-                  "name":"Επώνυμο(-α) Γέννησης",
+                  "name":"Επώνυμο κατά τη γέννηση",
                   "locale":"el"
                },
                {
@@ -194,7 +194,7 @@
                   "locale":"en"
                },
                {
-                  "name":"Όνομα(-τα) Γέννησης",
+                  "name":"Όνομα κατά τη γέννηση",
                   "locale":"el"
                },
                {

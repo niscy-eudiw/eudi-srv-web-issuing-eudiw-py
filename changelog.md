@@ -427,3 +427,4 @@ _30 Oct 2026_
 - Key attestations with private key material in `attested_keys` were accepted.
 - `x5c` proofs were rejected as having no usable `jwk`.
 - `GET /metadata/<frontend_id>/signed` answered a generic error page on JWT encoding or unexpected errors; it now answers JSON like `metadata_signer`.
+- The issuer logo URI was the frontend's only for the first (`en`) entry of the metadata `display`; the other locales pointed at the back end, which does not serve `/ic-logo.png`. All locales now use `<frontend_url>/ic-logo.png`.

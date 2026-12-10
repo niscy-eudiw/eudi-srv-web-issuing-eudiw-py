@@ -131,7 +131,9 @@ def _frontend_reference(service_url, backend_url, credentials_supported_cfg, bac
     old_domain = oidc_metadata["credential_issuer"]
     oidc_metadata = replace_domain(oidc_metadata, old_domain, backend_url)
     oidc_metadata["credential_issuer"] = service_url
-    oidc_metadata["display"][0]["logo"]["uri"] = f"{service_url}/ic-logo.png"
+    for entry in oidc_metadata["display"]:
+        if "logo" in entry:
+            entry["logo"]["uri"] = f"{service_url}/ic-logo.png"
     return oidc_metadata
 
 
@@ -170,7 +172,9 @@ class TestBuildFrontendMetadata:
 
         assert issuer["credential_issuer"] == FRONTEND_URL
         assert issuer["credential_endpoint"] == f"{BACKEND_URL}/credential"
-        assert issuer["display"][0]["logo"]["uri"] == f"{FRONTEND_URL}/ic-logo.png"
+        # Every locale (not only English) uses the frontend's logo.
+        assert len(issuer["display"]) > 1
+        assert {entry["logo"]["uri"] for entry in issuer["display"]} == {f"{FRONTEND_URL}/ic-logo.png"}
         assert issuer["credential_request_encryption"]["jwks"]["keys"][0]["kid"] == "backend-kid"
         # No registration certificate configured: no issuer_info.
         assert "issuer_info" not in issuer

@@ -262,7 +262,11 @@ def build_frontend_metadata(frontend_id: str) -> FrontendMetadata:
 
     issuer_metadata["credential_issuer"] = frontend_url
     issuer_metadata["authorization_servers"] = [authorization_server_issuer(frontend_id)]
-    issuer_metadata["display"][0]["logo"]["uri"] = f"{frontend_url}/ic-logo.png"
+    # Every locale shows the frontend's logo; replace_domain above points the
+    # template URIs at the back end, which does not serve /ic-logo.png.
+    for entry in issuer_metadata["display"]:
+        if "logo" in entry:
+            entry["logo"]["uri"] = f"{frontend_url}/ic-logo.png"
     if frontend.get("registration_certificate"):
         issuer_metadata["issuer_info"] = [
             {"format": "registration_cert", "data": frontend["registration_certificate"]}
